@@ -19,7 +19,7 @@ const inflightLookups = new Map();
 const STREAM_CACHE_TTL_MS = 60 * 1000;
 
 const EMY_AUTH_HEADER =
-  'MediaBrowser Client="SiloStremioBridge", Device="Stremio", DeviceId="silo-stremio-bridge-v1", Version="1.4.3"';
+  'MediaBrowser Client="SiloStremioBridge", Device="Stremio", DeviceId="silo-stremio-bridge-v1", Version="1.4.4"';
 
 const CONFIGURE_HTML = [
   '<!DOCTYPE html>',
@@ -619,11 +619,6 @@ async function searchSiloOnDemand(cfg, itemType, parsed) {
 
 async function getSingleEpisode(cfg, seriesId, targetSeason, targetEpisode, meta = null) {
   const session = await getValidSession(cfg, false);
-  const candidates = await resolveEquivalentIds(
-    { provider: 'imdb', id: meta?.imdb_id || '' },
-    'Series',
-    cfg
-  ).catch(() => []);
 
   async function fetchSeasonEpisodes(seasonNum) {
     try {
@@ -646,6 +641,17 @@ async function getSingleEpisode(cfg, seriesId, targetSeason, targetEpisode, meta
     }
   }
 
+  async function fetchAllSeriesEpisodes() {
+    const res = await siloGet(cfg, `/Users/${session.userId}/Items`, {
+      ParentId: seriesId,
+      Recursive: true,
+      IncludeItemTypes: 'Episode',
+      Fields: 'ProviderIds,MediaSources,Path,PremiereDate,ParentIndexNumber,IndexNumber',
+      Limit: 500,
+    });
+    return { episodes: res.data?.Items || [], session: res.session };
+  }
+
   async function fetchSeasonNumbers() {
     try {
       const res = await siloGet(cfg, `/Shows/${seriesId}/Seasons`, {
@@ -660,90 +666,87 @@ async function getSingleEpisode(cfg, seriesId, targetSeason, targetEpisode, meta
     }
   }
 
-  const metaCandidates = [];
-  if (meta?.epTitle || meta?.epReleased) {
-    metaCandidates.push({
-      season: targetSeason,
-      episode: targetEpisode,
-      epTitle: meta.epTitle || null,
-      epReleased: meta.epReleased || null,
-    });
+  // 1. Check exact season + episode number first
+  const primary = await fetchSeasonEpisodes(targetSeason);
+  const exactMatch = primary.episodes.filter(
+    (ep) => Number(ep.IndexNumber) === Number(targetEpisode)
+  );
+  if (exactMatch.length > 0) {
+    return { episodes: exactMatch, session: primary.session };
   }
 
-  if (targetSeason >= 23 && targetSeason <= 25) {
-    for (const offset of [-1, -2, -3, -4]) {
-      const shiftedSeason = targetSeason + offset;
-      if (shiftedSeason < 1) continue;
-      const shiftedMeta = await resolveEpisodeMetadata(candidates, shiftedSeason, targetEpisode);
-      if (shiftedMeta?.epTitle || shiftedMeta?.epReleased) {
-        metaCandidates.push({
-          season: shiftedSeason,
-          episode: targetEpisode,
-          epTitle: shiftedMeta.epTitle || null,
-          epReleased: shiftedMeta.epReleased || null,
-        });
-      }
+  const targetEpNorm = normalizeTitle(meta?.epTitle);
+  const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : null;
+
+  const matchesEpisodeMeta = (ep) => {
+    const epNorm = normalizeTitle(ep.Name);
+    const epDate = ep.PremiereDate ? String(ep.PremiereDate).slice(0, 10) : null;
+    if (
+      targetEpNorm &&
+      epNorm &&
+      (epNorm === targetEpNorm || epNorm.includes(targetEpNorm) || targetEpNorm.includes(epNorm))
+    ) {
+      return true;
     }
+    if (targetDate && epDate && epDate === targetDate) {
+      return true;
+    }
+    return false;
+  };
+
+  // 2. Check within the target season's episodes by title or airdate
+  const seasonMetaMatches = primary.episodes.filter(matchesEpisodeMeta);
+  if (seasonMetaMatches.length > 0) {
+    return { episodes: seasonMetaMatches, session: primary.session };
   }
 
+  // 3. Scan year/season buckets without blocking when targetSeason is small (like S5)
   const currentYear = new Date().getFullYear();
+  const airYear = meta?.epReleased ? parseInt(meta.epReleased.slice(0, 4), 10) : null;
   const siloSeasons = await fetchSeasonNumbers();
-  const candidateSeasons = [
+  const candidateBuckets = [
     ...new Set(
-      [
-        currentYear,
-        currentYear - 1,
-        currentYear - 2,
-        currentYear - 3,
-        ...siloSeasons,
-        targetSeason,
-      ].filter((y) => typeof y === 'number' && !Number.isNaN(y))
+      [airYear, currentYear, currentYear - 1, ...siloSeasons].filter(
+        (y) => typeof y === 'number' && !Number.isNaN(y) && y !== targetSeason
+      )
     ),
   ];
 
-  let latestSession = session;
-  const allEpisodes = [];
-
-  for (let i = 0; i < candidateSeasons.length; i++) {
-    if (i > 0) {
-      await sleep(120);
-    }
-    const bucket = candidateSeasons[i];
-    const res = await fetchSeasonEpisodes(bucket);
-    latestSession = res.session;
-    for (const ep of res.episodes || []) {
-      allEpisodes.push({ ...ep, _bucket: bucket });
+  let latestSession = primary.session;
+  for (let i = 0; i < candidateBuckets.length; i++) {
+    if (i > 0) await sleep(120);
+    const bucket = candidateBuckets[i];
+    const bucketRes = await fetchSeasonEpisodes(bucket);
+    latestSession = bucketRes.session;
+    const found = (bucketRes.episodes || []).filter(matchesEpisodeMeta);
+    if (found.length > 0) {
+      console.log(
+        `[SiloBridge] Bucket match: S${targetSeason}E${targetEpisode} -> bucket ${bucket} (${found.map((e) => e.Name).join(', ')})`
+      );
+      return { episodes: found, session: latestSession };
     }
   }
 
-  for (const cand of metaCandidates) {
-    const targetNorm = normalizeTitle(cand.epTitle);
-    const targetDate = cand.epReleased ? String(cand.epReleased).slice(0, 10) : null;
+  // 4. Final fallback: pull all episodes under the series and match by title/date or season/episode
+  const allRes = await fetchAllSeriesEpisodes();
+  latestSession = allRes.session;
+  const allItems = allRes.episodes || [];
 
-    const scored = allEpisodes
-      .map((ep) => {
-        const epNorm = normalizeTitle(ep.Name);
-        const epDate = ep.PremiereDate ? String(ep.PremiereDate).slice(0, 10) : null;
-        let score = 0;
+  const metaAllMatches = allItems.filter(matchesEpisodeMeta);
+  if (metaAllMatches.length > 0) {
+    console.log(
+      `[SiloBridge] All-episodes meta match: S${targetSeason}E${targetEpisode} -> ${metaAllMatches.map((e) => e.Name).join(', ')}`
+    );
+    return { episodes: metaAllMatches, session: latestSession };
+  }
 
-        if (targetDate && epDate === targetDate) score += 10;
-        if (targetNorm && epNorm === targetNorm) score += 20;
-        else if (targetNorm && epNorm && (epNorm.includes(targetNorm) || targetNorm.includes(epNorm))) {
-          score += 5;
-        }
-
-        return { ep, score };
-      })
-      .filter((entry) => entry.score >= 20 || (targetDate && entry.score >= 10))
-      .sort((a, b) => b.score - a.score);
-
-    if (scored.length > 0) {
-      const best = scored[0].ep;
-      console.log(
-        `[SiloBridge] Remapped S${targetSeason}E${targetEpisode} (via S${cand.season}E${cand.episode}) -> bucket ${best._bucket} "${best.Name}" (score=${scored[0].score})`
-      );
-      return { episodes: [best], session: latestSession };
-    }
+  const numberAllMatches = allItems.filter(
+    (ep) =>
+      Number(ep.ParentIndexNumber) === Number(targetSeason) &&
+      Number(ep.IndexNumber) === Number(targetEpisode)
+  );
+  if (numberAllMatches.length > 0) {
+    return { episodes: numberAllMatches, session: latestSession };
   }
 
   return { episodes: [], session: latestSession };
@@ -845,7 +848,7 @@ async function buildStreamCards(cfg, item, serverUrl, accessToken, seriesTitle =
 function getManifest(configured = false) {
   return {
     id: 'org.silo.stremio.bridge',
-    version: '1.4.3',
+    version: '1.4.4',
     name: 'Silo Server',
     description: 'On-demand direct-play stream resolver for Silo Server',
     resources: ['stream'],

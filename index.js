@@ -499,10 +499,6 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       Number(ep.episode_number) === Number(targetEpisode)
   );
 
-  if (exact.length) {
-    return { episodes: exact, session: result.session };
-  }
-
   const targetName = normalizeTitle(meta?.epTitle);
   const targetDate = meta?.epReleased
     ? String(meta.epReleased).slice(0, 10)
@@ -514,7 +510,36 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       (targetDate && String(ep.air_date || '').slice(0, 10) === targetDate)
   );
 
-  return { episodes: fallback, session: result.session };
+  const matched = exact.length ? exact : fallback;
+  const hydrated = [];
+  let activeSession = result.session;
+
+  for (const ep of matched) {
+    try {
+      const watchPath = `/api/v2/watch/${encodeURIComponent(ep.content_id)}`;
+      const watchResult = await siloV2Get(cfg, watchPath);
+      activeSession = watchResult.session || activeSession;
+
+      const watchData = watchResult.data || {};
+      hydrated.push({ ...ep, ...watchData });
+
+      console.log(
+        '[SiloBridge DEBUG] Episode watch data:',
+        ep.title,
+        'versions:',
+        Array.isArray(watchData.versions) ? watchData.versions.length : 0
+      );
+    } catch (err) {
+      console.error(
+        '[SiloBridge] Episode watch lookup failed:',
+        ep.title,
+        err.response?.status || '',
+        err.response?.data || err.message
+      );
+    }
+  }
+
+  return { episodes: hydrated, session: activeSession };
 }
 
 const mediaTargets = new Map();

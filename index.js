@@ -597,8 +597,8 @@ if (!installationId) {
 console.log('[SiloBridge DEBUG] Playback installation ID retrieved');
 
   const response = await axios.post(`${session.serverUrl}${SILO_V2_ROUTES.playbackStartPath}`,
-    playbackRequestBody(session.profileId, fileId),
-    { headers: buildV2Headers(session), timeout: 30000 });
+playbackRequestBody(session.profileId, fileId, installationId),
+  { headers: buildV2Headers(session), timeout: 30000 });
   const decision = response.data || {};
   if (decision.outcome !== 'playable' || !decision.session_id || !decision.playback_plan?.stream?.url) {
     console.warn('[SiloBridge] Silo playback not playable:', decision.outcome || 'unknown');

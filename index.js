@@ -66,7 +66,7 @@ function getManifest(configured = false, cfg = null) {
   const hostLabel = cfg?.serverUrl ? ` · ${getInstanceBadge(cfg.serverUrl)}` : '';
   return {
     id: 'org.silo.stremio.bridge.v2',
-    version: '2.2.0',
+    version: '2.2.2',
     name: `Silo Server (v2)${hostLabel}`,
     description: 'Multi-instance Silo /api/v2 stream bridge for Stremio',
     resources: ['stream'],
@@ -235,32 +235,6 @@ function extractCatalogItems(payload) {
   return [];
 }
 
-function matchesProviderId(item, rawId) {
-  const normalized = String(rawId || '').toLowerCase();
-  const bareNum = normalized.replace(/^(tmdb:|tvdb:)/i, '');
-
-  const candidates = [
-    item?.imdb_id,
-    item?.imdbId,
-    item?.provider_id,
-    item?.providerId,
-    item?.external_id,
-    item?.externalId,
-    item?.external_ids?.imdb_id,
-    item?.external_ids?.imdb,
-    item?.external_ids?.tmdb_id ? `tmdb:${item.external_ids.tmdb_id}` : '',
-    item?.external_ids?.tvdb_id ? `tvdb:${item.external_ids.tvdb_id}` : '',
-    item?.tvdb_id ? `tvdb:${item.tvdb_id}` : '',
-    item?.tvdb_id ? String(item.tvdb_id) : '',
-    item?.tmdb_id ? `tmdb:${item.tmdb_id}` : '',
-    item?.tmdb_id ? String(item.tmdb_id) : '',
-  ]
-    .filter(Boolean)
-    .map((v) => String(v).toLowerCase());
-
-  return candidates.includes(normalized) || candidates.includes(bareNum);
-}
-
 function buildProviderQueryCandidates(rawId, type) {
   const candidates = [];
   const t = encodeURIComponent(type);
@@ -268,31 +242,31 @@ function buildProviderQueryCandidates(rawId, type) {
   if (/^tt\d+$/i.test(rawId)) {
     candidates.push({
       label: `provider_id=${rawId}`,
-      query: `/api/v2/catalog?provider_id=${encodeURIComponent(rawId)}&type=${t}&limit=25`,
+      query: `/api/v2/catalog?provider_id=${encodeURIComponent(rawId)}&type=${t}`,
     });
     candidates.push({
       label: `imdb_id=${rawId}`,
-      query: `/api/v2/catalog?imdb_id=${encodeURIComponent(rawId)}&type=${t}&limit=25`,
+      query: `/api/v2/catalog?imdb_id=${encodeURIComponent(rawId)}&type=${t}`,
     });
   } else if (/^tmdb:(\d+)$/i.test(rawId)) {
     const numId = rawId.replace(/^tmdb:/i, '');
     candidates.push({
       label: `provider_id=${rawId}`,
-      query: `/api/v2/catalog?provider_id=${encodeURIComponent(rawId)}&type=${t}&limit=25`,
+      query: `/api/v2/catalog?provider_id=${encodeURIComponent(rawId)}&type=${t}`,
     });
     candidates.push({
       label: `tmdb_id=${numId}`,
-      query: `/api/v2/catalog?tmdb_id=${encodeURIComponent(numId)}&type=${t}&limit=25`,
+      query: `/api/v2/catalog?tmdb_id=${encodeURIComponent(numId)}&type=${t}`,
     });
   } else if (/^tvdb:(\d+)$/i.test(rawId)) {
     const numId = rawId.replace(/^tvdb:/i, '');
     candidates.push({
       label: `provider_id=${rawId}`,
-      query: `/api/v2/catalog?provider_id=${encodeURIComponent(rawId)}&type=${t}&limit=25`,
+      query: `/api/v2/catalog?provider_id=${encodeURIComponent(rawId)}&type=${t}`,
     });
     candidates.push({
       label: `tvdb_id=${numId}`,
-      query: `/api/v2/catalog?tvdb_id=${encodeURIComponent(numId)}&type=${t}&limit=25`,
+      query: `/api/v2/catalog?tvdb_id=${encodeURIComponent(numId)}&type=${t}`,
     });
   }
 
@@ -316,37 +290,27 @@ async function findMatchingItems(cfg, session, type, parsed) {
       }
     } catch (err) {
       if (err.status === 422) {
-        // Unsupported query param name on this Silo build; try next candidate
         continue;
       }
       throw err;
     }
   }
 
-  // Fallback: browse catalog by type and match provider/external IDs locally
+  const q = rawId.replace(/^(tmdb:|tvdb:)/i, '');
   try {
-    const browseRes = await siloFetchJson(
+    const catRes = await siloFetchJson(
       cfg.serverUrl,
-      `/api/v2/catalog?type=${encodeURIComponent(type)}&limit=100`,
+      `/api/v2/catalog?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}`,
       { method: 'GET', headers }
     );
-    const browseItems = extractCatalogItems(browseRes);
-    const matched = browseItems.filter((item) => matchesProviderId(item, rawId));
-    if (matched.length > 0) {
-      return { items: matched, via: `CatalogProviderMatch(${rawId})` };
+    const items = extractCatalogItems(catRes);
+    return { items, via: `Query(${q})` };
+  } catch (err) {
+    if (err.status === 422) {
+      return { items: [], via: `Query422(${q})` };
     }
-  } catch {
-    // Ignore if type-only listing isn't supported
+    throw err;
   }
-
-  const q = rawId.replace(/^(tmdb:|tvdb:)/i, '');
-  const catRes = await siloFetchJson(
-    cfg.serverUrl,
-    `/api/v2/catalog?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&limit=25`,
-    { method: 'GET', headers }
-  );
-  const items = extractCatalogItems(catRes);
-  return { items, via: `Query(${q})` };
 }
 
 async function resolvePlaybackTargets(cfg, session, item, parsed) {

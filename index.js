@@ -544,21 +544,37 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
 
 const mediaTargets = new Map();
 
-function playbackRequestBody(profileId, fileId) {
+
+function playbackRequestBody(profileId, fileId, installationId) {
   return {
-    installation_id: 'stremio-silo-bridge', protocol_version: 3,
-    client_features: ['hls'], file_id: String(fileId), profile_id: String(profileId),
-    playback_attempt_id: crypto.randomUUID(), quality_preference: 'auto',
+    installation_id: String(installationId),
+    protocol_version: 3,
+    client_features: ['hls'],
+    file_id: String(fileId),
+    profile_id: String(profileId),
+    playback_attempt_id: crypto.randomUUID(),
+    quality_preference: 'auto',
     subtitle_fidelity_preference: 'auto',
     client_capabilities: {
-      video_evidence: 'unknown', audio_evidence: 'unknown', codecs_video: ['h264','hevc'],
-      codecs_video_hardware: [], codecs_audio: ['aac','ac3','eac3'], containers: ['mp4','mkv'], hdr: false,
+      video_evidence: 'unknown',
+      audio_evidence: 'unknown',
+      codecs_video: ['h264', 'hevc'],
+      codecs_video_hardware: [],
+      codecs_audio: ['aac', 'ac3', 'eac3'],
+      containers: ['mp4', 'mkv'],
+      hdr: false,
     },
     client_playback_context: {
-      protocol_version: 3, form_factor: 'tv', app_version: '1.0.0', device: {}, output: {}, deliveries: {},
+      protocol_version: 3,
+      form_factor: 'tv',
+      app_version: '1.0.0',
+      device: {},
+      output: {},
+      deliveries: {},
     },
   };
 }
+
 
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
   const session = await getValidSession(cfg);

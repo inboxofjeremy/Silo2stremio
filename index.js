@@ -453,7 +453,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
   }
 
   const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
-    source: 'query', q: title, type: itemType, limit: 25,
+    source: 'query', q: title, type: itemType,
   });
 
   const items = Array.isArray(data) ? data : data?.items || [];
@@ -477,7 +477,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
 
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
   const epPath = SILO_V2_ROUTES.seriesEpisodesPath.replace('{seriesId}', encodeURIComponent(seriesContentId));
-  const result = await siloV2Get(cfg, epPath, { limit: 500 });
+  const result = await siloV2Get(cfg, epPath);
   const items = Array.isArray(result.data) ? result.data : (result.data?.items || []);
   const exact = items.filter(ep => Number(ep.season_number) === Number(targetSeason) && Number(ep.episode_number) === Number(targetEpisode));
   if (exact.length) return { episodes: exact, session: result.session };

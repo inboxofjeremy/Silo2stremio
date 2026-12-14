@@ -600,6 +600,7 @@ console.log('[SiloBridge DEBUG] Playback installation ID retrieved');
 playbackRequestBody(session.profileId, fileId, installationId),
   { headers: buildV2Headers(session), timeout: 30000 });
   const decision = response.data || {};
+  console.log('[SiloBridge DEBUG] Full playback decision:', JSON.stringify(decision, null, 2));
   if (decision.outcome !== 'playable' || !decision.session_id || !decision.playback_plan?.stream?.url) {
     console.warn('[SiloBridge] Silo playback not playable:', decision.outcome || 'unknown');
     return null;

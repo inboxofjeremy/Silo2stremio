@@ -61,9 +61,12 @@ async function siloGet(path, params = {}) {
       }
     }
   }
+  console.log('[siloGet]', url.toString());
   const res = await fetch(url, { headers: siloHeaders() });
   if (!res.ok) {
-    throw new Error(`GET ${path} failed (${res.status}): ${await res.text()}`);
+    const errText = await res.text();
+    console.error(`[siloGet] HTTP ${res.status} on ${path}:`, errText);
+    throw new Error(`GET ${path} failed (${res.status}): ${errText}`);
   }
   return res.json();
 }
@@ -71,16 +74,25 @@ async function siloGet(path, params = {}) {
 async function listAllCatalogItems(baseParams = {}) {
   const all = [];
   let cursor;
+  let pageCount = 0;
   do {
+    pageCount += 1;
     const page = await siloGet('/api/v2/admin/catalog/items', {
       limit: 200,
       ...baseParams,
       ...(cursor ? { cursor } : {})
     });
-    const items = Array.isArray(page) ? page : (page.items || page.data || []);
+    const items = Array.isArray(page) ? page : (page.items || page.data || page.results || []);
+    if (pageCount === 1 && !Array.isArray(page)) {
+      console.log('[catalog] top-level response keys:', Object.keys(page), 'pageCount:', items.length);
+    }
     all.push(...items);
     cursor = page && page.page ? page.page.next_cursor : page?.next_cursor;
   } while (cursor);
+  console.log('[catalog] total items fetched:', all.length, 'params:', baseParams);
+  if (all.length > 0) {
+    console.log('[catalog] sample item keys:', Object.keys(all[0]), 'sample:', JSON.stringify(all[0]).slice(0, 600));
+  }
   return all;
 }
 
@@ -107,7 +119,8 @@ function matchesId(item, rawId) {
 }
 
 function buildPlaybackStartBody(ver) {
-  const attemptSeed = `${SILO_PROFILE_ID}:${ver.file_id}:${ver.library_id || ''}`;
+  const fileId = ver.file_id ?? ver.id ?? ver.media_file_id;
+  const attemptSeed = `${SILO_PROFILE_ID}:${fileId}:${ver.library_id || ''}`;
   const playbackAttemptId = crypto
     .createHash('sha256')
     .update(attemptSeed)
@@ -118,7 +131,7 @@ function buildPlaybackStartBody(ver) {
     protocol_version: 3,
     installation_id: SILO_INSTALLATION_ID,
     profile_id: String(SILO_PROFILE_ID),
-    file_id: String(ver.file_id),
+    file_id: String(fileId),
     playback_attempt_id: playbackAttemptId,
     quality_preference: SILO_QUALITY_PREFERENCE,
     subtitle_fidelity_preference: SILO_SUBTITLE_FIDELITY,
@@ -161,6 +174,7 @@ function resolveStreamUrl(rawUrl) {
 async function startVersionPlayback(item, ver) {
   const url = new URL('/api/v2/playback/start', SILO_BASE_URL);
   const body = buildPlaybackStartBody(ver);
+  console.log('[playback/start] POST', url.toString(), 'body:', JSON.stringify(body));
 
   const res = await fetch(url, {
     method: 'POST',
@@ -168,11 +182,14 @@ async function startVersionPlayback(item, ver) {
     body: JSON.stringify(body)
   });
 
+  const rawText = await res.text();
+  console.log('[playback/start] response status:', res.status, 'body:', rawText.slice(0, 1000));
+
   if (!res.ok) {
-    throw new Error(`POST /api/v2/playback/start failed (${res.status}): ${await res.text()}`);
+    throw new Error(`POST /api/v2/playback/start failed (${res.status}): ${rawText}`);
   }
 
-  const decision = await res.json();
+  const decision = JSON.parse(rawText);
   if (decision.outcome !== 'playable') {
     throw new Error(
       `Playback outcome "${decision.outcome}"${decision.terminal ? `: ${JSON.stringify(decision.terminal)}` : ''}`
@@ -198,7 +215,7 @@ async function startVersionPlayback(item, ver) {
 
   const streamObj = {
     name: ver.resolution || 'Silo',
-    title: `${item.series_title || item.title}\n${label || ver.file_id}`,
+    title: `${item.series_title || item.title}\n${label || body.file_id}`,
     url: playUrl,
     behaviorHints: {
       bingeGroup: `silo-${item.content_id}-${ver.resolution || 'default'}`
@@ -215,12 +232,14 @@ async function startVersionPlayback(item, ver) {
 }
 
 app.get('/manifest.json', (req, res) => {
+  console.log('[manifest]');
   res.json(MANIFEST);
 });
 
 app.get('/catalog/:type/:id.json', async (req, res) => {
   try {
-    const { type } = req.params;
+    const { type, id } = req.params;
+    console.log('[catalog] request:', { type, id });
     const siloType = type === 'series' ? 'series' : 'movie';
     const items = await listAllCatalogItems({ type: siloType });
 
@@ -236,9 +255,10 @@ app.get('/catalog/:type/:id.json', async (req, res) => {
           undefined
       }));
 
+    console.log('[catalog] returning metas count:', metas.length);
     res.json({ metas });
   } catch (err) {
-    console.error('Catalog error:', err.message);
+    console.error('[catalog] error:', err.message);
     res.status(500).json({ metas: [] });
   }
 });
@@ -261,10 +281,13 @@ app.get('/stream/:type/:id.json', async (req, res) => {
         ? parts[3]
         : parts[2];
 
+    console.log('[stream] incoming:', { type, id, baseId, seasonStr, episodeStr });
     const items = await listAllCatalogItems();
 
-    const matching = items.filter((item) => {
-      if (!matchesId(item, baseId)) return false;
+    const idMatched = items.filter((item) => matchesId(item, baseId));
+    console.log('[stream] idMatched count:', idMatched.length);
+
+    const matching = idMatched.filter((item) => {
       if (type === 'series' || item.type === 'episode') {
         const s = seasonStr !== undefined ? Number(seasonStr) : undefined;
         const e = episodeStr !== undefined ? Number(episodeStr) : undefined;
@@ -274,24 +297,38 @@ app.get('/stream/:type/:id.json', async (req, res) => {
       return true;
     });
 
+    console.log('[stream] final matching count:', matching.length);
+    if (matching.length > 0) {
+      console.log('[stream] first matched item versions:', JSON.stringify(matching[0].versions));
+    }
+
     const streams = [];
     for (const item of matching) {
-      for (const ver of item.versions || []) {
+      const versions = Array.isArray(item.versions) ? item.versions : [];
+      for (const ver of versions) {
         try {
           const stream = await startVersionPlayback(item, ver);
           streams.push(stream);
         } catch (err) {
-          console.error(`Playback error for ${item.content_id} (${ver.file_id}):`, err.message);
+          console.error(`[stream] playback error for ${item.content_id} (${ver.file_id}):`, err.message);
         }
       }
     }
 
+    console.log('[stream] returning streams count:', streams.length);
     res.json({ streams });
   } catch (err) {
-    console.error('Stream error:', err.message);
+    console.error('[stream] error:', err.message);
     res.status(500).json({ streams: [] });
   }
 });
 
 const PORT = process.env.PORT || 7000;
-app.listen(PORT, () => console.log(`Silo2stremio listening on ${PORT}`));
+app.listen(PORT, () => {
+  console.log(`Silo2stremio listening on ${PORT}`, {
+    SILO_BASE_URL,
+    SILO_PROFILE_ID,
+    SILO_DEVICE_ID,
+    hasApiKey: Boolean(SILO_API_KEY)
+  });
+});

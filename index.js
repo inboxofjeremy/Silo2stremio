@@ -30,11 +30,151 @@ const MANIFEST = {
   resources: ['catalog', 'stream'],
   types: ['movie', 'series'],
   idPrefixes: ['tt', 'tmdb:', 'tvdb:', 'silo:'],
+  behaviorHints: {
+    configurable: true,
+    configurationRequired: false
+  },
   catalogs: [
     { type: 'movie', id: 'silo_movies', name: 'Silo Movies' },
     { type: 'series', id: 'silo_series', name: 'Silo Series' }
   ]
 };
+
+function renderConfigureHtml(req) {
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  const baseUrl = `${proto}://${host}`;
+  const manifestUrl = `${baseUrl}/manifest.json`;
+  const stremioUrl = manifestUrl.replace(/^https?:\/\//, 'stremio://');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Silo — Stremio Addon</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f1115;
+      color: #f3f4f6;
+      margin: 0;
+      padding: 2rem;
+      display: flex;
+      justify-content: center;
+    }
+    .card {
+      width: 100%;
+      max-width: 540px;
+      background: #181b22;
+      border: 1px solid #2a2f3a;
+      border-radius: 12px;
+      padding: 1.75rem;
+    }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: 1.4rem;
+    }
+    p {
+      color: #9ca3af;
+      line-height: 1.5;
+      margin: 0 0 1.25rem;
+    }
+    .field {
+      margin-bottom: 1rem;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: #d1d5db;
+      margin-bottom: 0.35rem;
+    }
+    input, select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0.6rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid #323846;
+      background: #101318;
+      color: #f9fafb;
+      font-size: 0.95rem;
+    }
+    .actions {
+      display: flex;
+      gap: 0.75rem;
+      margin-top: 1.5rem;
+    }
+    button, a.btn {
+      flex: 1;
+      text-align: center;
+      text-decoration: none;
+      padding: 0.7rem 1rem;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+      border: none;
+    }
+    button {
+      background: #2563eb;
+      color: #fff;
+    }
+    a.btn {
+      background: #272c37;
+      color: #f3f4f6;
+      border: 1px solid #3b4252;
+    }
+    .url-box {
+      margin-top: 1rem;
+      padding: 0.75rem;
+      border-radius: 8px;
+      background: #101318;
+      border: 1px solid #262b36;
+      font-family: monospace;
+      font-size: 0.8rem;
+      word-break: break-all;
+      color: #93c5fd;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Silo Stremio Bridge</h1>
+    <p>Install the addon in Stremio using the button below or copy the manifest URL.</p>
+
+    <div class="field">
+      <label for="quality">Quality Preference</label>
+      <select id="quality">
+        <option value="auto" selected>auto</option>
+        <option value="1080p">1080p</option>
+        <option value="720p">720p</option>
+        <option value="480p">480p</option>
+      </select>
+    </div>
+
+    <div class="actions">
+      <button type="button" onclick="installAddon()">Install in Stremio</button>
+      <a class="btn" href="${manifestUrl}" target="_blank" rel="noopener">Manifest JSON</a>
+    </div>
+
+    <div class="url-box" id="manifestDisplay">${manifestUrl}</div>
+  </div>
+
+  <script>
+    const baseManifestUrl = ${JSON.stringify(manifestUrl)};
+    const baseStremioUrl = ${JSON.stringify(stremioUrl)};
+
+    function installAddon() {
+      const quality = document.getElementById('quality').value;
+      const url = quality && quality !== 'auto'
+        ? baseStremioUrl + '?quality=' + encodeURIComponent(quality)
+        : baseStremioUrl;
+      window.location.href = url;
+    }
+  </script>
+</body>
+</html>`;
+}
 
 function siloHeaders(extra = {}) {
   const headers = {
@@ -118,7 +258,7 @@ function matchesId(item, rawId) {
   );
 }
 
-function buildPlaybackStartBody(ver) {
+function buildPlaybackStartBody(ver, qualityOverride) {
   const fileId = ver.file_id ?? ver.id ?? ver.media_file_id;
   const attemptSeed = `${SILO_PROFILE_ID}:${fileId}:${ver.library_id || ''}`;
   const playbackAttemptId = crypto
@@ -133,7 +273,7 @@ function buildPlaybackStartBody(ver) {
     profile_id: String(SILO_PROFILE_ID),
     file_id: String(fileId),
     playback_attempt_id: playbackAttemptId,
-    quality_preference: SILO_QUALITY_PREFERENCE,
+    quality_preference: qualityOverride || SILO_QUALITY_PREFERENCE,
     subtitle_fidelity_preference: SILO_SUBTITLE_FIDELITY,
     client_features: [],
     client_capabilities: {
@@ -171,9 +311,9 @@ function resolveStreamUrl(rawUrl) {
   return rawUrl.startsWith('http') ? rawUrl : new URL(rawUrl, SILO_BASE_URL).toString();
 }
 
-async function startVersionPlayback(item, ver) {
+async function startVersionPlayback(item, ver, qualityOverride) {
   const url = new URL('/api/v2/playback/start', SILO_BASE_URL);
-  const body = buildPlaybackStartBody(ver);
+  const body = buildPlaybackStartBody(ver, qualityOverride);
   console.log('[playback/start] POST', url.toString(), 'body:', JSON.stringify(body));
 
   const res = await fetch(url, {
@@ -231,8 +371,29 @@ async function startVersionPlayback(item, ver) {
   return streamObj;
 }
 
+app.get('/', (req, res) => {
+  res.redirect('/configure');
+});
+
+app.get('/configure', (req, res) => {
+  console.log('[configure]');
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(renderConfigureHtml(req));
+});
+
+app.get('/:config/configure', (req, res) => {
+  console.log('[configure] with config:', req.params.config);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(renderConfigureHtml(req));
+});
+
 app.get('/manifest.json', (req, res) => {
   console.log('[manifest]');
+  res.json(MANIFEST);
+});
+
+app.get('/:config/manifest.json', (req, res) => {
+  console.log('[manifest] with config:', req.params.config);
   res.json(MANIFEST);
 });
 
@@ -266,6 +427,7 @@ app.get('/catalog/:type/:id.json', async (req, res) => {
 app.get('/stream/:type/:id.json', async (req, res) => {
   try {
     const { type, id } = req.params;
+    const qualityOverride = req.query.quality ? String(req.query.quality) : undefined;
     const parts = id.split(':');
     const baseId =
       id.startsWith('tmdb:') || id.startsWith('tvdb:') || id.startsWith('silo:')
@@ -281,7 +443,7 @@ app.get('/stream/:type/:id.json', async (req, res) => {
         ? parts[3]
         : parts[2];
 
-    console.log('[stream] incoming:', { type, id, baseId, seasonStr, episodeStr });
+    console.log('[stream] incoming:', { type, id, baseId, seasonStr, episodeStr, qualityOverride });
     const items = await listAllCatalogItems();
 
     const idMatched = items.filter((item) => matchesId(item, baseId));
@@ -307,7 +469,7 @@ app.get('/stream/:type/:id.json', async (req, res) => {
       const versions = Array.isArray(item.versions) ? item.versions : [];
       for (const ver of versions) {
         try {
-          const stream = await startVersionPlayback(item, ver);
+          const stream = await startVersionPlayback(item, ver, qualityOverride);
           streams.push(stream);
         } catch (err) {
           console.error(`[stream] playback error for ${item.content_id} (${ver.file_id}):`, err.message);

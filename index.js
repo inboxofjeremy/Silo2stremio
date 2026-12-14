@@ -15,6 +15,7 @@ const STREAM_CACHE_TTL_MS = 1000 * 60 * 5; // 5 minutes
 const sessionCache = new Map();
 const streamCache = new Map();
 const inFlightStreams = new Map();
+const externalTitleCache = new Map();
 
 function normalizeBaseUrl(rawUrl) {
   const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
@@ -66,7 +67,7 @@ function getManifest(configured = false, cfg = null) {
   const hostLabel = cfg?.serverUrl ? ` · ${getInstanceBadge(cfg.serverUrl)}` : '';
   return {
     id: 'org.silo.stremio.bridge.v2',
-    version: '2.1.1',
+    version: '2.1.2',
     name: `Silo Server (v2)${hostLabel}`,
     description: 'Multi-instance Silo /api/v2 stream bridge for Stremio',
     resources: ['stream'],
@@ -122,14 +123,12 @@ async function siloFetchJson(baseUrl, pathAndQuery, options = {}) {
 }
 
 async function authenticateSiloV2(cfg) {
-  const loginPayload = {
-    username: cfg.username,
-    password: cfg.password,
-  };
-
   const authRes = await siloFetchJson(cfg.serverUrl, '/api/v2/auth/login', {
     method: 'POST',
-    body: JSON.stringify(loginPayload),
+    body: JSON.stringify({
+      username: cfg.username,
+      password: cfg.password,
+    }),
   });
 
   const authToken =
@@ -229,32 +228,107 @@ function parseStremioId(stremioId) {
   return { rawId: String(stremioId || ''), season: null, episode: null, isEpisode: false };
 }
 
+async function resolveTitleFromExternalId(rawId) {
+  if (externalTitleCache.has(rawId)) {
+    return externalTitleCache.get(rawId);
+  }
+
+  try {
+    let lookupUrl = '';
+    if (/^tt\d+$/i.test(rawId)) {
+      lookupUrl = `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(rawId)}`;
+    } else if (/^tvdb:(\d+)$/i.test(rawId)) {
+      const tvdbId = rawId.replace(/^tvdb:/i, '');
+      lookupUrl = `https://api.tvmaze.com/lookup/shows?thetvdb=${encodeURIComponent(tvdbId)}`;
+    }
+
+    if (lookupUrl) {
+      const res = await fetch(lookupUrl, { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const data = await res.json();
+        const title = data?.name ? String(data.name).trim() : '';
+        if (title) {
+          externalTitleCache.set(rawId, title);
+          return title;
+        }
+      }
+    }
+  } catch {
+    // Ignore external metadata lookup errors and fall back to catalog search
+  }
+
+  externalTitleCache.set(rawId, '');
+  return '';
+}
+
+function extractCatalogItems(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.items)) return payload.items;
+  if (Array.isArray(payload?.results)) return payload.results;
+  if (Array.isArray(payload?.data)) return payload.data;
+  return [];
+}
+
+function matchesExternalId(item, rawId) {
+  const normalized = String(rawId || '').toLowerCase();
+  const candidates = [
+    item?.imdb_id,
+    item?.imdbId,
+    item?.external_ids?.imdb_id,
+    item?.external_ids?.imdb,
+    item?.tvdb_id ? `tvdb:${item.tvdb_id}` : '',
+    item?.tmdb_id ? `tmdb:${item.tmdb_id}` : '',
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).toLowerCase());
+
+  return candidates.includes(normalized);
+}
+
 async function findMatchingItems(cfg, session, type, parsed) {
   const headers = buildSiloHeaders(session);
   const { rawId } = parsed;
 
-  if (rawId.startsWith('tt') || rawId.startsWith('tmdb:') || rawId.startsWith('tvdb:')) {
-    try {
-      const extRes = await siloFetchJson(
+  if (/^(tt|tmdb:|tvdb:)/i.test(rawId)) {
+    const resolvedTitle = await resolveTitleFromExternalId(rawId);
+    if (resolvedTitle) {
+      const titleRes = await siloFetchJson(
         cfg.serverUrl,
-        `/api/v2/catalog?external_id=${encodeURIComponent(rawId)}&type=${encodeURIComponent(
+        `/api/v2/catalog?q=${encodeURIComponent(resolvedTitle)}&type=${encodeURIComponent(
           type
         )}&limit=25`,
         { method: 'GET', headers }
       );
-      const extItems = Array.isArray(extRes) ? extRes : extRes?.items || extRes?.results || [];
-      if (extItems.length > 0) {
-        return { items: extItems, via: `ExternalId(${rawId})` };
+      const titleItems = extractCatalogItems(titleRes);
+      const exactExt = titleItems.filter((item) => matchesExternalId(item, rawId));
+      if (exactExt.length > 0) {
+        return { items: exactExt, via: `TVMazeTitle+Ext(${resolvedTitle})` };
       }
-      return { items: [], via: `ExternalId(${rawId})` };
-    } catch (err) {
-      console.warn(
-        `[SiloBridge v2] external_id lookup failed for ${rawId} (${getInstanceBadge(
-          cfg.serverUrl
-        )}): ${err.message}`
-      );
-      return { items: [], via: `ExternalIdError(${rawId})` };
+      if (titleItems.length > 0) {
+        return { items: titleItems, via: `TVMazeTitle(${resolvedTitle})` };
+      }
     }
+
+    // Fallback: browse catalog without unknown query parameters and filter locally if possible
+    try {
+      const browseRes = await siloFetchJson(
+        cfg.serverUrl,
+        `/api/v2/catalog?type=${encodeURIComponent(type)}&limit=100`,
+        { method: 'GET', headers }
+      );
+      const browseItems = extractCatalogItems(browseRes);
+      const matched = browseItems.filter((item) => matchesExternalId(item, rawId));
+      if (matched.length > 0) {
+        return { items: matched, via: `CatalogFilter(${rawId})` };
+      }
+    } catch {
+      // Ignore if type-only catalog listing is unsupported
+    }
+
+    return {
+      items: [],
+      via: resolvedTitle ? `TVMazeTitleMiss(${resolvedTitle})` : `IdMiss(${rawId})`,
+    };
   }
 
   const q = rawId.replace(/^(tmdb:|tvdb:)/i, '');
@@ -263,7 +337,7 @@ async function findMatchingItems(cfg, session, type, parsed) {
     `/api/v2/catalog?q=${encodeURIComponent(q)}&type=${encodeURIComponent(type)}&limit=25`,
     { method: 'GET', headers }
   );
-  const items = Array.isArray(catRes) ? catRes : catRes?.items || catRes?.results || [];
+  const items = extractCatalogItems(catRes);
   return { items, via: `Query(${q})` };
 }
 

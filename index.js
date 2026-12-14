@@ -554,7 +554,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
     profile_id: String(profileId),
     playback_attempt_id: crypto.randomUUID(),
     quality_preference: 'auto',
-    subtitle_fidelity_preference: 'auto',
+    subtitle_fidelity_preference: '',
     client_capabilities: {
       video_evidence: 'unknown',
       audio_evidence: 'unknown',

@@ -66,7 +66,7 @@ function getManifest(configured = false, cfg = null) {
   const hostLabel = cfg?.serverUrl ? ` · ${getInstanceBadge(cfg.serverUrl)}` : '';
   return {
     id: 'org.silo.stremio.bridge.v2',
-    version: '2.1.0',
+    version: '2.1.1',
     name: `Silo Server (v2)${hostLabel}`,
     description: 'Multi-instance Silo /api/v2 stream bridge for Stremio',
     resources: ['stream'],
@@ -217,7 +217,11 @@ function buildSiloHeaders(session) {
 
 function parseStremioId(stremioId) {
   const parts = String(stremioId || '').split(':');
-  if (parts.length >= 3 && /^\d+$/.test(parts[parts.length - 2]) && /^\d+$/.test(parts[parts.length - 1])) {
+  if (
+    parts.length >= 3 &&
+    /^\d+$/.test(parts[parts.length - 2]) &&
+    /^\d+$/.test(parts[parts.length - 1])
+  ) {
     const episode = Number(parts.pop());
     const season = Number(parts.pop());
     return { rawId: parts.join(':'), season, episode, isEpisode: true };
@@ -242,8 +246,14 @@ async function findMatchingItems(cfg, session, type, parsed) {
       if (extItems.length > 0) {
         return { items: extItems, via: `ExternalId(${rawId})` };
       }
-    } catch {
-      // Fall back to query search if external_id query isn't supported
+      return { items: [], via: `ExternalId(${rawId})` };
+    } catch (err) {
+      console.warn(
+        `[SiloBridge v2] external_id lookup failed for ${rawId} (${getInstanceBadge(
+          cfg.serverUrl
+        )}): ${err.message}`
+      );
+      return { items: [], via: `ExternalIdError(${rawId})` };
     }
   }
 

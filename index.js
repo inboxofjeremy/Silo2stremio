@@ -668,7 +668,13 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
       streamCache.set(cacheKey, { expiresAt: Date.now() + STREAM_CACHE_TTL_MS, streams });
       return streams;
     } catch (err) {
-      console.error('[SiloBridge v2] Stream lookup failed:', err.response?.status || '', err.message);
+
+      console.error(
+        '[SiloBridge v2] Stream lookup failed:',
+        'HTTP:', err.response?.status || '',
+        'Response:', JSON.stringify(err.response?.data ?? null),
+        'Message:', err.message
+      );
       return [];
     } finally {
       inflightLookups.delete(cacheKey);

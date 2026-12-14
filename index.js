@@ -577,9 +577,25 @@ function playbackRequestBody(profileId, fileId, installationId) {
 
 
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
-  const session = await getValidSession(cfg);
-  const fileId = version?.media_file_id || version?.file_id;
-  if (!fileId) return null;
+ 
+const session = await getValidSession(cfg);
+const fileId = version?.media_file_id || version?.file_id;
+if (!fileId) return null;
+
+const capabilitiesResult = await siloV2Get(
+  cfg,
+  '/api/v2/playback/capabilities'
+);
+
+const installationId = capabilitiesResult.data?.installation_id;
+
+if (!installationId) {
+  console.error('[SiloBridge] Playback capabilities did not return an installation_id');
+  return null;
+}
+
+console.log('[SiloBridge DEBUG] Playback installation ID retrieved');
+
   const response = await axios.post(`${session.serverUrl}${SILO_V2_ROUTES.playbackStartPath}`,
     playbackRequestBody(session.profileId, fileId),
     { headers: buildV2Headers(session), timeout: 30000 });

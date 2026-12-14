@@ -557,7 +557,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
 subtitle_fidelity_preference: 'compatible',
     client_capabilities: {
       video_evidence: 'declared',
-      audio_evidence: 'unknown',
+      audio_evidence: 'declared',
       codecs_video: ['h264', 'hevc'],
       codecs_video_hardware: [],
       codecs_audio: ['aac', 'ac3', 'eac3'],

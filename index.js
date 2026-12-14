@@ -484,14 +484,36 @@ async function searchSiloV2(cfg, itemType, parsed) {
 }
 
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
-  const epPath = SILO_V2_ROUTES.seriesEpisodesPath.replace('{seriesId}', encodeURIComponent(seriesContentId));
+  const epPath = SILO_V2_ROUTES.seriesEpisodesPath
+    .replace('{seriesId}', encodeURIComponent(seriesContentId))
+    .replace('{seasonNumber}', encodeURIComponent(String(targetSeason)));
+
   const result = await siloV2Get(cfg, epPath);
-  const items = Array.isArray(result.data) ? result.data : (result.data?.items || []);
-  const exact = items.filter(ep => Number(ep.season_number) === Number(targetSeason) && Number(ep.episode_number) === Number(targetEpisode));
-  if (exact.length) return { episodes: exact, session: result.session };
+  const items = Array.isArray(result.data)
+    ? result.data
+    : (result.data?.items || []);
+
+  const exact = items.filter(
+    ep =>
+      Number(ep.season_number) === Number(targetSeason) &&
+      Number(ep.episode_number) === Number(targetEpisode)
+  );
+
+  if (exact.length) {
+    return { episodes: exact, session: result.session };
+  }
+
   const targetName = normalizeTitle(meta?.epTitle);
-  const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : '';
-  const fallback = items.filter(ep => (targetName && normalizeTitle(ep.title) === targetName) || (targetDate && String(ep.air_date || '').slice(0,10) === targetDate));
+  const targetDate = meta?.epReleased
+    ? String(meta.epReleased).slice(0, 10)
+    : '';
+
+  const fallback = items.filter(
+    ep =>
+      (targetName && normalizeTitle(ep.title) === targetName) ||
+      (targetDate && String(ep.air_date || '').slice(0, 10) === targetDate)
+  );
+
   return { episodes: fallback, session: result.session };
 }
 

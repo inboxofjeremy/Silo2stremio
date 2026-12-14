@@ -269,6 +269,14 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
       await sleep(750 * (attempt + 1));
       return siloV2Get(cfg, path, params, attempt + 1);
     }
+        console.error(
+      '[SiloBridge] Failed Silo GET:',
+      `${session.serverUrl}${path}`,
+      'HTTP:',
+      status,
+      'Response:',
+      JSON.stringify(err.response?.data ?? null)
+    );
     throw err;
   }
 }

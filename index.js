@@ -12,7 +12,7 @@ const SILO_V2_ROUTES = {
   loginPath: '/api/v2/auth/login',
   verifyPinPath: '/api/v2/profiles/{profileId}/verify-pin',
   searchItemsPath: '/api/v2/catalog',
-  seriesEpisodesPath: '/api/v2/catalog',
+  seriesEpisodesPath: null,
   streamPath: null,
 };
 
@@ -21,6 +21,13 @@ const PROFILE_CANDIDATES = [
   '/api/v2/auth/profiles',
   '/api/v2/account/profiles',
   '/api/v2/me',
+];
+
+const EPISODE_SUBPATH_CANDIDATES = [
+  '/api/v2/catalog/{seriesId}/episodes',
+  '/api/v2/series/{seriesId}/episodes',
+  '/api/v2/catalog/items/{seriesId}/episodes',
+  '/api/v2/catalog/series/{seriesId}/episodes',
 ];
 
 const STREAM_CANDIDATES = [
@@ -335,7 +342,7 @@ function buildV2Headers(session) {
   return headers;
 }
 
-async function siloV2Get(cfg, path, params = {}, attempt = 0) {
+async function siloV2Get(cfg, path, params = {}, attempt = 0, silentError = false) {
   const session = await getValidSession(cfg, attempt > 0);
   try {
     const res = await axios.get(`${session.serverUrl}${path}`, {
@@ -345,15 +352,17 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
     });
     return { data: res.data, session };
   } catch (err) {
-    console.error('[SiloBridge v2] GET failed:', formatAxiosError(err));
     const status = err.response?.status;
+    if (!silentError) {
+      console.error('[SiloBridge v2] GET failed:', formatAxiosError(err));
+    }
     if ((status === 401 || status === 403) && attempt < 1) {
       await getValidSession(cfg, true);
-      return siloV2Get(cfg, path, params, attempt + 1);
+      return siloV2Get(cfg, path, params, attempt + 1, silentError);
     }
     if (status === 429 && attempt < 2) {
       await sleep(750 * (attempt + 1));
-      return siloV2Get(cfg, path, params, attempt + 1);
+      return siloV2Get(cfg, path, params, attempt + 1, silentError);
     }
     throw err;
   }
@@ -567,11 +576,25 @@ async function searchSiloV2(cfg, itemType, parsed) {
   return { matches: [], candidates, session: activeSession, method: 'None' };
 }
 
-async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
-  const epPath = (SILO_V2_ROUTES.seriesEpisodesPath || '/api/v2/catalog').replace(
-    '{seriesId}',
-    encodeURIComponent(seriesContentId)
-  );
+function extractInlineEpisodes(seriesItem) {
+  if (!seriesItem || typeof seriesItem !== 'object') return [];
+  const list = [];
+  if (Array.isArray(seriesItem.episodes)) {
+    list.push(...seriesItem.episodes);
+  }
+  if (Array.isArray(seriesItem.seasons)) {
+    for (const s of seriesItem.seasons) {
+      if (Array.isArray(s?.episodes)) {
+        list.push(...s.episodes);
+      }
+    }
+  }
+  return list;
+}
+
+async function getEpisodesV2(cfg, seriesItem, targetSeason, targetEpisode, meta = null) {
+  const seriesContentId = seriesItem.content_id;
+  const seriesTitle = seriesItem.title || '';
   const targetEpNorm = normalizeTitle(meta?.epTitle);
   const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : null;
 
@@ -597,58 +620,68 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     return false;
   };
 
-  const primary = await siloV2Get(cfg, epPath, {
-    series_id: seriesContentId,
-    type: 'episode',
-    season_number: targetSeason,
-    limit: 200,
-  });
-  const primaryItems = Array.isArray(primary.data) ? primary.data : primary.data?.items || [];
+  const pickEpisode = (items) => {
+    const exactNum = items.filter(
+      (ep) =>
+        Number(ep.season_number) === Number(targetSeason) &&
+        Number(ep.episode_number) === Number(targetEpisode)
+    );
+    if (exactNum.length > 0) return exactNum;
+    return rankMetaMatches(items.filter(matchesEpisodeMeta));
+  };
 
-  const exactNum = primaryItems.filter(
-    (ep) =>
-      Number(ep.season_number) === Number(targetSeason) &&
-      Number(ep.episode_number) === Number(targetEpisode)
-  );
-  if (exactNum.length > 0) {
-    return { episodes: exactNum, session: primary.session };
-  }
+  let latestSession = await getValidSession(cfg, false);
 
-  const seasonMeta = rankMetaMatches(primaryItems.filter(matchesEpisodeMeta));
-  if (seasonMeta.length > 0) {
-    return { episodes: seasonMeta, session: primary.session };
-  }
-
-  const currentYear = new Date().getFullYear();
-  const airYear = meta?.epReleased ? parseInt(meta.epReleased.slice(0, 4), 10) : null;
-  const buckets = [...new Set([airYear, currentYear, currentYear - 1].filter((y) => y && y !== targetSeason))];
-
-  let latestSession = primary.session;
-  for (const bucket of buckets) {
-    const bucketRes = await siloV2Get(cfg, epPath, {
-      series_id: seriesContentId,
-      type: 'episode',
-      season_number: bucket,
-      limit: 200,
-    });
-    latestSession = bucketRes.session;
-    const bItems = Array.isArray(bucketRes.data) ? bucketRes.data : bucketRes.data?.items || [];
-    const found = rankMetaMatches(bItems.filter(matchesEpisodeMeta));
+  // 1. Check inline episodes if included on the series catalog item
+  const inlineEps = extractInlineEpisodes(seriesItem);
+  if (inlineEps.length > 0) {
+    const found = pickEpisode(inlineEps);
     if (found.length > 0) {
       return { episodes: found, session: latestSession };
     }
   }
 
-  const allRes = await siloV2Get(cfg, epPath, {
-    series_id: seriesContentId,
-    type: 'episode',
-    limit: 500,
-  });
-  latestSession = allRes.session;
-  const allItems = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
-  const allMeta = rankMetaMatches(allItems.filter(matchesEpisodeMeta));
-  if (allMeta.length > 0) {
-    return { episodes: allMeta, session: latestSession };
+  // 2. Query /api/v2/catalog using series title + type=episode (without unknown series_id param)
+  if (seriesTitle) {
+    try {
+      const catRes = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
+        q: seriesTitle,
+        type: 'episode',
+        limit: 200,
+      });
+      latestSession = catRes.session;
+      const catItems = Array.isArray(catRes.data) ? catRes.data : catRes.data?.items || [];
+      const found = pickEpisode(catItems);
+      if (found.length > 0) {
+        return { episodes: found, session: latestSession };
+      }
+    } catch {
+      // Fall through to sub-path discovery
+    }
+  }
+
+  // 3. Try known or candidate sub-routes for series episodes
+  const subPathList = SILO_V2_ROUTES.seriesEpisodesPath
+    ? [SILO_V2_ROUTES.seriesEpisodesPath]
+    : EPISODE_SUBPATH_CANDIDATES;
+
+  for (const subTemplate of subPathList) {
+    const epPath = subTemplate.replace('{seriesId}', encodeURIComponent(seriesContentId));
+    try {
+      const subRes = await siloV2Get(cfg, epPath, { season_number: targetSeason }, 0, true);
+      latestSession = subRes.session;
+      if (!SILO_V2_ROUTES.seriesEpisodesPath) {
+        SILO_V2_ROUTES.seriesEpisodesPath = subTemplate;
+        console.log(`[SiloBridge v2] Discovered episodes path: ${subTemplate}`);
+      }
+      const subItems = Array.isArray(subRes.data) ? subRes.data : subRes.data?.items || [];
+      const found = pickEpisode(subItems);
+      if (found.length > 0) {
+        return { episodes: found, session: latestSession };
+      }
+    } catch {
+      // Try next candidate
+    }
   }
 
   return { episodes: [], session: latestSession };
@@ -745,7 +778,7 @@ async function computeStreams(cfg, type, id) {
   } else if (type === 'series' && parsed.season !== null && parsed.episode !== null) {
     const epMeta = await resolveEpisodeMetadata(candidates, parsed.season, parsed.episode);
     for (const series of foundItems) {
-      const epRes = await getEpisodesV2(cfg, series.content_id, parsed.season, parsed.episode, epMeta);
+      const epRes = await getEpisodesV2(cfg, series, parsed.season, parsed.episode, epMeta);
       activeSession = epRes.session;
       matches.push(...epRes.episodes);
     }

@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 7000;
@@ -8,13 +9,14 @@ const PORT = Number(process.env.PORT) || 7000;
 app.use(cors());
 app.use(express.json());
 
-// Fill in exact paths from `spec.paths` in https://silo.nimrod.to/api/v2/openapi.json
+// Silo API v2 routes verified against the supplied OpenAPI document.
 const SILO_V2_ROUTES = {
   loginPath: '/api/v2/auth/login',
   verifyPinPath: '/api/v2/profiles/{profileId}/verify-pin',
-  searchItemsPath: '/api/v2/catalog/items',
-  seriesEpisodesPath: '/api/v2/catalog/items',
-  streamPath: '/api/v2/playback/stream',
+  refreshPath: '/api/v2/auth/refresh',
+  searchItemsPath: '/api/v2/catalog',
+  seriesEpisodesPath: '/api/v2/catalog/items/{seriesId}/episodes',
+  playbackStartPath: '/api/v2/playback/start',
 };
 
 const sessionCache = new Map();
@@ -132,16 +134,29 @@ const CONFIGURE_HTML = [
   '</html>',
 ].join('\n');
 
+function configKey() {
+  const secret = process.env.CONFIG_SECRET;
+  if (!secret || secret.length < 32) throw new Error('CONFIG_SECRET is missing or too short. Set a stable secret in Render environment variables.');
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
 function encodeConfig(obj) {
-  return Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', configKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(obj), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, encrypted]).toString('base64url');
 }
 
 function decodeConfig(encoded) {
   try {
-    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
+    const raw = Buffer.from(encoded, 'base64url');
+    if (raw.length < 29) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', configKey(), raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    const clear = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]);
+    return JSON.parse(clear.toString('utf8'));
+  } catch { return null; }
 }
 
 function sleep(ms) {
@@ -156,83 +171,49 @@ function normalizeTitle(str) {
     .trim();
 }
 
-function extractToken(payload) {
-  return (
-    payload?.access_token ||
-    payload?.accessToken ||
-    payload?.token ||
-    payload?.session_token ||
-    payload?.data?.access_token ||
-    payload?.data?.accessToken ||
-    payload?.data?.token ||
-    null
-  );
-}
-
 async function authenticateSiloV2(cfg) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
-  const loginRes = await axios.post(
-    `${baseUrl}${SILO_V2_ROUTES.loginPath}`,
-    {
-      username: cfg.username,
-      password: cfg.password || '',
-    },
-    { timeout: 15000 }
-  );
-
-  const authToken = extractToken(loginRes.data);
-  if (!authToken) {
-    throw new Error('Login succeeded but no token was found in response.');
-  }
-
+  const loginRes = await axios.post(`${baseUrl}${SILO_V2_ROUTES.loginPath}`, {
+    username: cfg.username, password: cfg.password,
+  }, { timeout: 20000 });
+  const tokens = loginRes.data || {};
+  if (!tokens.access_token || !tokens.refresh_token) throw new Error('Silo login did not return the expected access_token and refresh_token.');
+  const profileId = String(cfg.profileId || '').trim();
+  if (!profileId) throw new Error('Profile ID is required by Silo catalog and playback endpoints.');
   let profileToken = null;
-  const profileId = cfg.profileId ? String(cfg.profileId).trim() : null;
-
-  if (profileId && cfg.pin) {
+  if (cfg.pin) {
     const pinPath = SILO_V2_ROUTES.verifyPinPath.replace('{profileId}', encodeURIComponent(profileId));
-    const pinRes = await axios.post(
-      `${baseUrl}${pinPath}`,
-      { pin: String(cfg.pin).trim() },
-      {
-        headers: { Authorization: `Bearer ${authToken}` },
-        timeout: 15000,
-      }
-    );
-    profileToken =
-      pinRes.data?.profile_token ||
-      pinRes.data?.profileToken ||
-      pinRes.data?.token ||
-      pinRes.data?.data?.profile_token ||
-      pinRes.data?.data?.token ||
-      null;
+    const pinRes = await axios.post(`${baseUrl}${pinPath}`, { pin: String(cfg.pin) }, {
+      headers: { Authorization: `Bearer ${tokens.access_token}`, 'X-Profile-Id': profileId }, timeout: 15000,
+    });
+    if (!pinRes.data?.valid || !pinRes.data?.profile_token) throw new Error('Silo rejected the profile PIN. No automatic PIN retry was attempted.');
+    profileToken = pinRes.data.profile_token;
   }
-
   const session = {
-    serverUrl: baseUrl,
-    authToken,
-    profileId,
-    profileToken,
+    serverUrl: baseUrl, authToken: tokens.access_token, refreshToken: tokens.refresh_token,
+    expiresAt: Date.now() + Number(tokens.expires_in || 3600) * 1000,
+    profileId, profileToken,
   };
-
-  const cacheKey = `${baseUrl}::${cfg.username}::${profileId || ''}`;
-  sessionCache.set(cacheKey, session);
+  sessionCache.set(`${baseUrl}::${cfg.username}::${profileId}`, session);
   return session;
 }
 
 async function getValidSession(cfg, forceRefresh = false) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const cacheKey = `${baseUrl}::${cfg.username}::${cfg.profileId || ''}`;
-
-  if (forceRefresh) {
+  let session = sessionCache.get(cacheKey);
+  if (!session) return authenticateSiloV2(cfg);
+  if (!forceRefresh && Date.now() < session.expiresAt - 60000) return session;
+  try {
+    const refreshed = await axios.post(`${baseUrl}${SILO_V2_ROUTES.refreshPath}`, { refresh_token: session.refreshToken }, { timeout: 15000 });
+    session.authToken = refreshed.data.access_token;
+    session.refreshToken = refreshed.data.refresh_token;
+    session.expiresAt = Date.now() + Number(refreshed.data.expires_in || 3600) * 1000;
+    return session;
+  } catch (err) {
     sessionCache.delete(cacheKey);
-    return authenticateSiloV2(cfg);
+    throw new Error('Silo session refresh failed. Re-open the addon configuration and connect again.');
   }
-
-  if (sessionCache.has(cacheKey)) {
-    return sessionCache.get(cacheKey);
-  }
-
-  return authenticateSiloV2(cfg);
 }
 
 function buildV2Headers(session) {
@@ -249,7 +230,7 @@ function buildV2Headers(session) {
 }
 
 async function siloV2Get(cfg, path, params = {}, attempt = 0) {
-  const session = await getValidSession(cfg, attempt > 0);
+  const session = await getValidSession(cfg, false);
   try {
     const res = await axios.get(`${session.serverUrl}${path}`, {
       params,
@@ -259,7 +240,7 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
     return { data: res.data, session };
   } catch (err) {
     const status = err.response?.status;
-    if ((status === 401 || status === 403) && attempt < 1) {
+    if (status === 401 && attempt < 1) {
       await getValidSession(cfg, true);
       return siloV2Get(cfg, path, params, attempt + 1);
     }
@@ -451,9 +432,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
   }
 
   const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
-    q: title,
-    type: itemType,
-    limit: 25,
+    source: 'query', q: title, type: itemType, limit: 25,
   });
 
   const items = Array.isArray(data) ? data : data?.items || [];
@@ -477,121 +456,69 @@ async function searchSiloV2(cfg, itemType, parsed) {
 
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
   const epPath = SILO_V2_ROUTES.seriesEpisodesPath.replace('{seriesId}', encodeURIComponent(seriesContentId));
-  const targetEpNorm = normalizeTitle(meta?.epTitle);
-  const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : null;
-
-  const rankMetaMatches = (items) => {
-    if (!targetEpNorm) return items;
-    const exact = items.filter((ep) => normalizeTitle(ep.title) === targetEpNorm);
-    return exact.length > 0 ? exact : items;
-  };
-
-  const matchesEpisodeMeta = (ep) => {
-    const epNorm = normalizeTitle(ep.title);
-    const epDate = String(ep.air_date || '').slice(0, 10);
-    if (
-      targetEpNorm &&
-      epNorm &&
-      (epNorm === targetEpNorm || epNorm.includes(targetEpNorm) || targetEpNorm.includes(epNorm))
-    ) {
-      return true;
-    }
-    if (targetDate && epDate && epDate === targetDate) {
-      return true;
-    }
-    return false;
-  };
-
-  const primary = await siloV2Get(cfg, epPath, {
-    series_id: seriesContentId,
-    type: 'episode',
-    season_number: targetSeason,
-    limit: 200,
-  });
-  const primaryItems = Array.isArray(primary.data) ? primary.data : primary.data?.items || [];
-
-  const exactNum = primaryItems.filter(
-    (ep) =>
-      Number(ep.season_number) === Number(targetSeason) &&
-      Number(ep.episode_number) === Number(targetEpisode)
-  );
-  if (exactNum.length > 0) {
-    return { episodes: exactNum, session: primary.session };
-  }
-
-  const seasonMeta = rankMetaMatches(primaryItems.filter(matchesEpisodeMeta));
-  if (seasonMeta.length > 0) {
-    return { episodes: seasonMeta, session: primary.session };
-  }
-
-  // Fallback across year buckets (e.g., 2026) and all episodes for the series
-  const currentYear = new Date().getFullYear();
-  const airYear = meta?.epReleased ? parseInt(meta.epReleased.slice(0, 4), 10) : null;
-  const buckets = [...new Set([airYear, currentYear, currentYear - 1].filter((y) => y && y !== targetSeason))];
-
-  let latestSession = primary.session;
-  for (const bucket of buckets) {
-    const bucketRes = await siloV2Get(cfg, epPath, {
-      series_id: seriesContentId,
-      type: 'episode',
-      season_number: bucket,
-      limit: 200,
-    });
-    latestSession = bucketRes.session;
-    const bItems = Array.isArray(bucketRes.data) ? bucketRes.data : bucketRes.data?.items || [];
-    const found = rankMetaMatches(bItems.filter(matchesEpisodeMeta));
-    if (found.length > 0) {
-      return { episodes: found, session: latestSession };
-    }
-  }
-
-  const allRes = await siloV2Get(cfg, epPath, {
-    series_id: seriesContentId,
-    type: 'episode',
-    limit: 500,
-  });
-  latestSession = allRes.session;
-  const allItems = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
-  const allMeta = rankMetaMatches(allItems.filter(matchesEpisodeMeta));
-  if (allMeta.length > 0) {
-    return { episodes: allMeta, session: latestSession };
-  }
-
-  return { episodes: [], session: latestSession };
+  const result = await siloV2Get(cfg, epPath, { limit: 500 });
+  const items = Array.isArray(result.data) ? result.data : (result.data?.items || []);
+  const exact = items.filter(ep => Number(ep.season_number) === Number(targetSeason) && Number(ep.episode_number) === Number(targetEpisode));
+  if (exact.length) return { episodes: exact, session: result.session };
+  const targetName = normalizeTitle(meta?.epTitle);
+  const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : '';
+  const fallback = items.filter(ep => (targetName && normalizeTitle(ep.title) === targetName) || (targetDate && String(ep.air_date || '').slice(0,10) === targetDate));
+  return { episodes: fallback, session: result.session };
 }
 
-// Builds stream cards from AdminCatalogItem.versions (AdminCatalogItemVersion)
-function buildStreamCardsV2(item, session, seriesTitle = '') {
-  const contentId = item.content_id;
-  const versions = Array.isArray(item.versions) && item.versions.length > 0 ? item.versions : [null];
-  const baseStreamUrl = `${session.serverUrl}${SILO_V2_ROUTES.streamPath.replace(
-    '{itemId}',
-    encodeURIComponent(contentId)
-  )}`;
+const mediaTargets = new Map();
 
-  return versions.map((ver) => {
-    const specParts = [
-      ver?.resolution,
-      ver?.codec_video,
-      ver?.codec_audio,
-      ver?.container,
-      ver?.edition,
-    ].filter(Boolean);
+function playbackRequestBody(profileId, fileId) {
+  return {
+    installation_id: 'stremio-silo-bridge', protocol_version: 3,
+    client_features: ['hls'], file_id: String(fileId), profile_id: String(profileId),
+    playback_attempt_id: crypto.randomUUID(), quality_preference: 'auto',
+    subtitle_fidelity_preference: 'auto',
+    client_capabilities: {
+      video_evidence: 'unknown', audio_evidence: 'unknown', codecs_video: ['h264','hevc'],
+      codecs_video_hardware: [], codecs_audio: ['aac','ac3','eac3'], containers: ['mp4','mkv'], hdr: false,
+    },
+    client_playback_context: {
+      protocol_version: 3, form_factor: 'tv', app_version: '1.0.0', device: {}, output: {}, deliveries: {},
+    },
+  };
+}
 
-    const query = new URLSearchParams({ content_id: contentId });
-    if (ver?.file_id) query.set('file_id', ver.file_id);
-    query.set('token', session.authToken);
+async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
+  const session = await getValidSession(cfg);
+  const fileId = version?.media_file_id || version?.file_id;
+  if (!fileId) return null;
+  const response = await axios.post(`${session.serverUrl}${SILO_V2_ROUTES.playbackStartPath}`,
+    playbackRequestBody(session.profileId, fileId),
+    { headers: buildV2Headers(session), timeout: 30000 });
+  const decision = response.data || {};
+  if (decision.outcome !== 'playable' || !decision.session_id || !decision.playback_plan?.stream?.url) {
+    console.warn('[SiloBridge] Silo playback not playable:', decision.outcome || 'unknown');
+    return null;
+  }
+  const stream = decision.playback_plan.stream;
+  const target = new URL(stream.url, session.serverUrl).toString();
+  const mediaKey = crypto.randomBytes(18).toString('base64url');
+  const targetHeaders = { ...(stream.headers || {}) };
+  if (new URL(target).origin === new URL(session.serverUrl).origin) Object.assign(targetHeaders, buildV2Headers(session));
+  mediaTargets.set(mediaKey, { url: target, headers: targetHeaders, serverUrl: session.serverUrl, expiresAt: Date.now() + 4 * 60 * 60 * 1000 });
+  const parts = [version?.resolution, version?.codec_video, version?.codec_audio, version?.container, version?.edition].filter(Boolean);
+  return {
+    name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
+    title: `${title || item.title || 'Silo'}\n${parts.join(' · ') || 'Playback'}`,
+    url: `${addonBaseUrl}/__media/${mediaKey}`,
+    behaviorHints: { notWebReady: false, bingeGroup: 'silo-v2' },
+  };
+}
 
-    return {
-      name: ver?.resolution ? `Silo ${ver.resolution}` : 'Silo',
-      title: `${seriesTitle || item.title || 'Silo Stream'}\n${specParts.join(' · ') || 'Direct Play'}`,
-      url: `${baseStreamUrl}?${query.toString()}`,
-      behaviorHints: {
-        notWebReady: false,
-        bingeGroup: 'silo-v2',
-      },
-    };
-  });
+async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
+  const versions = Array.isArray(item.versions) ? item.versions : [];
+  const cards = [];
+  for (const version of versions.slice(0, 5)) {
+    try { const card = await createPlaybackStream(cfg, item, version, seriesTitle, addonBaseUrl); if (card) cards.push(card); }
+    catch (err) { console.error('[SiloBridge] Playback start failed:', err.response?.data || err.message); }
+  }
+  return cards;
 }
 
 function getManifest(configured = false) {
@@ -640,7 +567,7 @@ app.post('/api/auth', async (req, res) => {
   }
 });
 
-async function computeStreams(cfg, type, id) {
+async function computeStreams(cfg, type, id, addonBaseUrl) {
   const parsed = parseStremioId(id);
   if (!parsed) return [];
 
@@ -662,7 +589,9 @@ async function computeStreams(cfg, type, id) {
   }
 
   console.log(`[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`);
-  return matches.flatMap((item) => buildStreamCardsV2(item, activeSession, foundItems[0]?.title));
+  const streams = [];
+  for (const item of matches) streams.push(...await buildStreamCardsV2(item, cfg, addonBaseUrl, foundItems[0]?.title));
+  return streams;
 }
 
 app.get('/:config/stream/:type/:id.json', async (req, res) => {
@@ -689,7 +618,8 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
 
   const promise = (async () => {
     try {
-      const streams = await computeStreams(cfg, type, id);
+      const addonBaseUrl = `${req.protocol}://${req.get('host')}`;
+      const streams = await computeStreams(cfg, type, id, addonBaseUrl);
       streamCache.set(cacheKey, { expiresAt: Date.now() + STREAM_CACHE_TTL_MS, streams });
       return streams;
     } catch (err) {
@@ -702,6 +632,38 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
 
   inflightLookups.set(cacheKey, promise);
   return res.json({ streams: await promise });
+});
+
+app.get('/__media/:mediaKey', async (req, res) => {
+  const target = mediaTargets.get(req.params.mediaKey);
+  if (!target || (target.expiresAt && target.expiresAt < Date.now())) { mediaTargets.delete(req.params.mediaKey); return res.status(404).send('Playback session expired. Request the stream again.'); }
+  try {
+    const headers = { ...target.headers };
+    if (req.headers.range) headers.Range = req.headers.range;
+    const upstream = await axios.get(target.url, { headers, responseType: 'stream', timeout: 60000, validateStatus: s => s < 500 });
+    res.status(upstream.status);
+    for (const h of ['content-type','content-length','content-range','accept-ranges','etag','last-modified']) if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
+    const contentType = String(upstream.headers['content-type'] || '');
+    if (contentType.includes('mpegurl') || /\.m3u8(?:$|\?)/i.test(target.url)) {
+      let body = '';
+      upstream.data.setEncoding('utf8');
+      for await (const chunk of upstream.data) body += chunk;
+      const base = new URL(target.url);
+      const proxify = (raw) => {
+        const absolute = new URL(raw, base).toString();
+        const key = crypto.randomBytes(18).toString('base64url');
+        mediaTargets.set(key, { url: absolute, headers: target.headers, serverUrl: target.serverUrl, expiresAt: Date.now() + 4 * 60 * 60 * 1000 });
+        return `/__media/${key}`;
+      };
+      body = body.split(/\r?\n/).map(line => {
+        if (!line || line.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (_m, u) => `URI="${proxify(u)}"`);
+        return proxify(line.trim());
+      }).join('\n');
+      res.setHeader('content-type', 'application/vnd.apple.mpegurl');
+      return res.send(body);
+    }
+    upstream.data.pipe(res);
+  } catch (err) { console.error('[SiloBridge] Media proxy error:', err.message); if (!res.headersSent) res.status(502).send('Unable to retrieve media from Silo.'); }
 });
 
 app.get(['/configure', '/:config/configure'], (_req, res) => {

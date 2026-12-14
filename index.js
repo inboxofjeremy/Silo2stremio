@@ -8,14 +8,35 @@ const PORT = Number(process.env.PORT) || 7000;
 app.use(cors());
 app.use(express.json());
 
-// Fill in exact paths from `spec.paths` in openapi.json
+// Auth worked on silo.nimrod.to; search & stream paths will auto-discover on first lookup
 const SILO_V2_ROUTES = {
   loginPath: '/api/v2/auth/login',
   verifyPinPath: '/api/v2/profiles/{profileId}/verify-pin',
-  searchItemsPath: '/api/v2/catalog/items',
-  seriesEpisodesPath: '/api/v2/catalog/items',
-  streamPath: '/api/v2/playback/stream',
+  searchItemsPath: null,
+  seriesEpisodesPath: null,
+  streamPath: null,
 };
+
+const SEARCH_CANDIDATES = [
+  '/api/v2/catalog/items',
+  '/api/v2/catalog/search',
+  '/api/v2/catalog',
+  '/api/v2/items',
+  '/api/v2/items/search',
+  '/api/v2/search',
+  '/api/v2/media',
+  '/api/v2/media/items',
+  '/api/v2/library/items',
+];
+
+const STREAM_CANDIDATES = [
+  '/api/v2/playback/stream',
+  '/api/v2/stream',
+  '/api/v2/streams',
+  '/api/v2/media/stream',
+  '/api/v2/items/{itemId}/stream',
+  '/api/v2/catalog/items/{itemId}/stream',
+];
 
 const sessionCache = new Map();
 const metaCache = new Map();
@@ -273,7 +294,7 @@ function buildV2Headers(session) {
   return headers;
 }
 
-async function siloV2Get(cfg, path, params = {}, attempt = 0) {
+async function siloV2Get(cfg, path, params = {}, attempt = 0, silent404 = false) {
   const session = await getValidSession(cfg, attempt > 0);
   try {
     const res = await axios.get(`${session.serverUrl}${path}`, {
@@ -283,18 +304,50 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
     });
     return { data: res.data, session };
   } catch (err) {
-    console.error('[SiloBridge v2] GET failed:', formatAxiosError(err));
     const status = err.response?.status;
+    if (!(silent404 && status === 404)) {
+      console.error('[SiloBridge v2] GET failed:', formatAxiosError(err));
+    }
     if ((status === 401 || status === 403) && attempt < 1) {
       await getValidSession(cfg, true);
-      return siloV2Get(cfg, path, params, attempt + 1);
+      return siloV2Get(cfg, path, params, attempt + 1, silent404);
     }
     if (status === 429 && attempt < 2) {
       await sleep(750 * (attempt + 1));
-      return siloV2Get(cfg, path, params, attempt + 1);
+      return siloV2Get(cfg, path, params, attempt + 1, silent404);
     }
     throw err;
   }
+}
+
+async function discoverSearchPath(cfg, queryParams) {
+  if (SILO_V2_ROUTES.searchItemsPath) {
+    return siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, queryParams);
+  }
+
+  let lastSession = await getValidSession(cfg, false);
+  for (const candidate of SEARCH_CANDIDATES) {
+    try {
+      const res = await siloV2Get(cfg, candidate, queryParams, 0, true);
+      SILO_V2_ROUTES.searchItemsPath = candidate;
+      if (!SILO_V2_ROUTES.seriesEpisodesPath) {
+        SILO_V2_ROUTES.seriesEpisodesPath = candidate;
+      }
+      console.log(`[SiloBridge v2] Discovered search path: ${candidate}`);
+      return res;
+    } catch (err) {
+      if (err.response?.status !== 404) {
+        throw err;
+      }
+    }
+  }
+
+  return { data: [], session: lastSession };
+}
+
+function resolveStreamRoute(baseUrl, contentId) {
+  const chosenPath = SILO_V2_ROUTES.streamPath || STREAM_CANDIDATES[0];
+  return `${baseUrl}${chosenPath.replace('{itemId}', encodeURIComponent(contentId))}`;
 }
 
 function parseStremioId(rawId) {
@@ -475,7 +528,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
     return { matches: [], candidates, session, method: 'None' };
   }
 
-  const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
+  const { data, session: activeSession } = await discoverSearchPath(cfg, {
     q: title,
     type: itemType,
     limit: 25,
@@ -501,7 +554,10 @@ async function searchSiloV2(cfg, itemType, parsed) {
 }
 
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
-  const epPath = SILO_V2_ROUTES.seriesEpisodesPath.replace('{seriesId}', encodeURIComponent(seriesContentId));
+  const epPath = (SILO_V2_ROUTES.seriesEpisodesPath || '/api/v2/catalog/items').replace(
+    '{seriesId}',
+    encodeURIComponent(seriesContentId)
+  );
   const targetEpNorm = normalizeTitle(meta?.epTitle);
   const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : null;
 
@@ -587,10 +643,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
 function buildStreamCardsV2(item, session, seriesTitle = '') {
   const contentId = item.content_id;
   const versions = Array.isArray(item.versions) && item.versions.length > 0 ? item.versions : [null];
-  const baseStreamUrl = `${session.serverUrl}${SILO_V2_ROUTES.streamPath.replace(
-    '{itemId}',
-    encodeURIComponent(contentId)
-  )}`;
+  const baseStreamUrl = resolveStreamRoute(session.serverUrl, contentId);
 
   return versions.map((ver) => {
     const specParts = [

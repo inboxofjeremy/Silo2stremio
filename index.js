@@ -8,25 +8,19 @@ const PORT = Number(process.env.PORT) || 7000;
 app.use(cors());
 app.use(express.json());
 
-// Auth worked on silo.nimrod.to; search & stream paths will auto-discover on first lookup
 const SILO_V2_ROUTES = {
   loginPath: '/api/v2/auth/login',
   verifyPinPath: '/api/v2/profiles/{profileId}/verify-pin',
-  searchItemsPath: null,
-  seriesEpisodesPath: null,
+  searchItemsPath: '/api/v2/catalog',
+  seriesEpisodesPath: '/api/v2/catalog',
   streamPath: null,
 };
 
-const SEARCH_CANDIDATES = [
-  '/api/v2/catalog/items',
-  '/api/v2/catalog/search',
-  '/api/v2/catalog',
-  '/api/v2/items',
-  '/api/v2/items/search',
-  '/api/v2/search',
-  '/api/v2/media',
-  '/api/v2/media/items',
-  '/api/v2/library/items',
+const PROFILE_CANDIDATES = [
+  '/api/v2/profiles',
+  '/api/v2/auth/profiles',
+  '/api/v2/account/profiles',
+  '/api/v2/me',
 ];
 
 const STREAM_CANDIDATES = [
@@ -85,7 +79,7 @@ const CONFIGURE_HTML = [
   '    <input id="username" type="text" placeholder="Username" required />',
   '    <label for="password">Password</label>',
   '    <input id="password" type="password" placeholder="Password" />',
-  '    <label for="profileId">Profile ID (optional)</label>',
+  '    <label for="profileId">Profile ID (optional — auto-picked if blank)</label>',
   '    <input id="profileId" type="text" placeholder="Optional profile ID" />',
   '    <label for="pin">Profile PIN (optional)</label>',
   '    <input id="pin" type="password" placeholder="Optional PIN" />',
@@ -204,6 +198,50 @@ function extractToken(payload) {
   );
 }
 
+async function resolveDefaultProfileId(baseUrl, authToken, loginData) {
+  const fromLogin =
+    loginData?.profile_id ||
+    loginData?.profileId ||
+    loginData?.active_profile_id ||
+    loginData?.default_profile_id ||
+    loginData?.user?.profile_id ||
+    loginData?.data?.profile_id ||
+    null;
+  if (fromLogin) return String(fromLogin);
+
+  for (const path of PROFILE_CANDIDATES) {
+    try {
+      const res = await axios.get(`${baseUrl}${path}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+        timeout: 10000,
+      });
+      const list = Array.isArray(res.data)
+        ? res.data
+        : res.data?.profiles || res.data?.items || res.data?.data?.profiles || [];
+      if (Array.isArray(list) && list.length > 0) {
+        const primary = list.find((p) => p?.is_primary) || list[0];
+        if (primary?.id) {
+          console.log(`[SiloBridge v2] Auto-selected profile ${primary.id} from ${path}`);
+          return String(primary.id);
+        }
+      }
+      const singleId =
+        res.data?.profile_id ||
+        res.data?.active_profile_id ||
+        res.data?.profile?.id ||
+        res.data?.data?.profile_id ||
+        null;
+      if (singleId) {
+        console.log(`[SiloBridge v2] Auto-selected profile ${singleId} from ${path}`);
+        return String(singleId);
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
 async function authenticateSiloV2(cfg) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   let loginRes;
@@ -226,9 +264,12 @@ async function authenticateSiloV2(cfg) {
     throw new Error('Login succeeded but no token was found in response.');
   }
 
-  let profileToken = null;
-  const profileId = cfg.profileId ? String(cfg.profileId).trim() : null;
+  let profileId = cfg.profileId ? String(cfg.profileId).trim() : null;
+  if (!profileId) {
+    profileId = await resolveDefaultProfileId(baseUrl, authToken, loginRes.data);
+  }
 
+  let profileToken = null;
   if (profileId && cfg.pin) {
     const pinPath = SILO_V2_ROUTES.verifyPinPath.replace('{profileId}', encodeURIComponent(profileId));
     try {
@@ -294,7 +335,7 @@ function buildV2Headers(session) {
   return headers;
 }
 
-async function siloV2Get(cfg, path, params = {}, attempt = 0, silent404 = false) {
+async function siloV2Get(cfg, path, params = {}, attempt = 0) {
   const session = await getValidSession(cfg, attempt > 0);
   try {
     const res = await axios.get(`${session.serverUrl}${path}`, {
@@ -304,45 +345,18 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0, silent404 = false)
     });
     return { data: res.data, session };
   } catch (err) {
+    console.error('[SiloBridge v2] GET failed:', formatAxiosError(err));
     const status = err.response?.status;
-    if (!(silent404 && status === 404)) {
-      console.error('[SiloBridge v2] GET failed:', formatAxiosError(err));
-    }
     if ((status === 401 || status === 403) && attempt < 1) {
       await getValidSession(cfg, true);
-      return siloV2Get(cfg, path, params, attempt + 1, silent404);
+      return siloV2Get(cfg, path, params, attempt + 1);
     }
     if (status === 429 && attempt < 2) {
       await sleep(750 * (attempt + 1));
-      return siloV2Get(cfg, path, params, attempt + 1, silent404);
+      return siloV2Get(cfg, path, params, attempt + 1);
     }
     throw err;
   }
-}
-
-async function discoverSearchPath(cfg, queryParams) {
-  if (SILO_V2_ROUTES.searchItemsPath) {
-    return siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, queryParams);
-  }
-
-  let lastSession = await getValidSession(cfg, false);
-  for (const candidate of SEARCH_CANDIDATES) {
-    try {
-      const res = await siloV2Get(cfg, candidate, queryParams, 0, true);
-      SILO_V2_ROUTES.searchItemsPath = candidate;
-      if (!SILO_V2_ROUTES.seriesEpisodesPath) {
-        SILO_V2_ROUTES.seriesEpisodesPath = candidate;
-      }
-      console.log(`[SiloBridge v2] Discovered search path: ${candidate}`);
-      return res;
-    } catch (err) {
-      if (err.response?.status !== 404) {
-        throw err;
-      }
-    }
-  }
-
-  return { data: [], session: lastSession };
 }
 
 function resolveStreamRoute(baseUrl, contentId) {
@@ -528,7 +542,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
     return { matches: [], candidates, session, method: 'None' };
   }
 
-  const { data, session: activeSession } = await discoverSearchPath(cfg, {
+  const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
     q: title,
     type: itemType,
     limit: 25,
@@ -554,7 +568,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
 }
 
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
-  const epPath = (SILO_V2_ROUTES.seriesEpisodesPath || '/api/v2/catalog/items').replace(
+  const epPath = (SILO_V2_ROUTES.seriesEpisodesPath || '/api/v2/catalog').replace(
     '{seriesId}',
     encodeURIComponent(seriesContentId)
   );

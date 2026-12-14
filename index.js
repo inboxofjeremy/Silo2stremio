@@ -143,7 +143,7 @@ function formatAxiosError(err) {
     typeof err.response?.data === 'string'
       ? err.response.data.slice(0, 300)
       : JSON.stringify(err.response?.data || '').slice(0, 300);
-  return `${method}${fullUrl}${params} ->${status} (${err.message})${body}`;
+  return `${method} ${fullUrl}${params} -> ${status} (${err.message}) ${body}`;
 }
 
 function encodeConfig(obj) {
@@ -215,14 +215,54 @@ async function authenticateSiloV2(cfg) {
         `${baseUrl}${pinPath}`,
         { pin: String(cfg.pin).trim() },
         {
-          headers: { Authorization: `Bearer ${authToken}` }, timeout: 15000, } ); profileToken = pinRes.data?.profile_token \vert{}\vert{} pinRes.data?.profileToken \vert{}\vert{} pinRes.data?.token \vert{}\vert{} pinRes.data?.data?.profile_token \vert{}\vert{} pinRes.data?.data?.token \vert{}\vert{} null; } catch (err) { console.error('[SiloBridge v2] PIN verify failed:', formatAxiosError(err)); throw err; } }  const session = { serverUrl: baseUrl, authToken, profileId, profileToken, };  const cacheKey = `${baseUrl}::${cfg.username}::${profileId || ''}`;
+          headers: { Authorization: `Bearer ${authToken}` },
+          timeout: 15000,
+        }
+      );
+      profileToken =
+        pinRes.data?.profile_token ||
+        pinRes.data?.profileToken ||
+        pinRes.data?.token ||
+        pinRes.data?.data?.profile_token ||
+        pinRes.data?.data?.token ||
+        null;
+    } catch (err) {
+      console.error('[SiloBridge v2] PIN verify failed:', formatAxiosError(err));
+      throw err;
+    }
+  }
+
+  const session = {
+    serverUrl: baseUrl,
+    authToken,
+    profileId,
+    profileToken,
+  };
+
+  const cacheKey = `${baseUrl}::${cfg.username}::${profileId || ''}`;
   sessionCache.set(cacheKey, session);
   return session;
 }
 
 async function getValidSession(cfg, forceRefresh = false) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
-  const cacheKey = `${baseUrl}::${cfg.username}::${cfg.profileId \vert{}\vert{} ''}`;  if (forceRefresh) { sessionCache.delete(cacheKey); return authenticateSiloV2(cfg); }  if (sessionCache.has(cacheKey)) { return sessionCache.get(cacheKey); }  return authenticateSiloV2(cfg); }  function buildV2Headers(session) { const headers = { Authorization: `Bearer ${session.authToken}`,
+  const cacheKey = `${baseUrl}::${cfg.username}::${cfg.profileId || ''}`;
+
+  if (forceRefresh) {
+    sessionCache.delete(cacheKey);
+    return authenticateSiloV2(cfg);
+  }
+
+  if (sessionCache.has(cacheKey)) {
+    return sessionCache.get(cacheKey);
+  }
+
+  return authenticateSiloV2(cfg);
+}
+
+function buildV2Headers(session) {
+  const headers = {
+    Authorization: `Bearer ${session.authToken}`,
   };
   if (session.profileId) {
     headers['X-Profile-Id'] = session.profileId;
@@ -293,7 +333,7 @@ function matchAnyCandidateId(item, candidates) {
 }
 
 async function resolveCinemetaInfo(type, baseId, season = null, episode = null) {
-  const key = `${type}:${baseId}:${season \vert{}\vert{} ''}:${episode || ''}`;
+  const key = `${type}:${baseId}:${season || ''}:${episode || ''}`;
   if (metaCache.has(key)) return metaCache.get(key);
 
   try {
@@ -333,7 +373,7 @@ async function resolveCinemetaInfo(type, baseId, season = null, episode = null) 
 async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
   const imdbCand = candidates.find((c) => c.provider === 'imdb');
   const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
-  const cacheKey = `${imdbCand?.id \vert{}\vert{} ''}\vert{}${tvdbCand?.id || ''}|${targetSeason}\vert{}${targetEpisode}`;
+  const cacheKey = `${imdbCand?.id || ''}|${tvdbCand?.id || ''}|${targetSeason}|${targetEpisode}`;
   if (epMetaCache.has(cacheKey)) return epMetaCache.get(cacheKey);
 
   let epTitle = null;
@@ -348,8 +388,350 @@ async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
   if (!epTitle && !epReleased && (imdbCand?.id || tvdbCand?.id)) {
     try {
       const lookupUrl = imdbCand?.id
-        ? `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbCand.id)}` : `https://api.tvmaze.com/lookup/shows?thetvdb=${encodeURIComponent(tvdbCand.id)}`;
+        ? `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbCand.id)}`
+        : `https://api.tvmaze.com/lookup/shows?thetvdb=${encodeURIComponent(tvdbCand.id)}`;
       const showRes = await axios.get(lookupUrl, { timeout: 6000 });
       if (showRes.data?.id) {
         const epRes = await axios.get(
-          `https://api.tvmaze.com/shows/${showRes.data.id}/episodebynumber?season=${Number(targetSeason)}
+          `https://api.tvmaze.com/shows/${showRes.data.id}/episodebynumber?season=${Number(targetSeason)}&number=${Number(targetEpisode)}`,
+          { timeout: 6000 }
+        );
+        epTitle = epRes.data?.name || null;
+        epReleased = epRes.data?.airdate ? String(epRes.data.airdate).slice(0, 10) : null;
+      }
+    } catch {
+      // Ignore TVMaze miss
+    }
+  }
+
+  const result = { epTitle, epReleased };
+  epMetaCache.set(cacheKey, result);
+  return result;
+}
+
+async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
+  const incoming = { provider: parsed.provider, id: String(parsed.id) };
+  const cacheKey = `${itemType}:${parsed.provider}:${parsed.id}`;
+  if (idMapCache.has(cacheKey)) return idMapCache.get(cacheKey);
+
+  const found = new Map([[`${incoming.provider}:${incoming.id}`, incoming]]);
+  const stremioType = itemType === 'movie' ? 'movie' : 'series';
+  const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
+
+  if (parsed.provider === 'tmdb' && tmdbKey) {
+    try {
+      const tmdbPath = itemType === 'movie' ? 'movie' : 'tv';
+      const res = await axios.get(
+        `https://api.themoviedb.org/3/${tmdbPath}/${encodeURIComponent(parsed.id)}/external_ids`,
+        { params: { api_key: tmdbKey }, timeout: 5000 }
+      );
+      const ext = res.data || {};
+      if (ext.imdb_id && String(ext.imdb_id).startsWith('tt')) {
+        found.set(`imdb:${ext.imdb_id}`, { provider: 'imdb', id: String(ext.imdb_id) });
+      }
+      if (ext.tvdb_id) {
+        found.set(`tvdb:${ext.tvdb_id}`, { provider: 'tvdb', id: String(ext.tvdb_id) });
+      }
+    } catch {
+      // Ignore TMDB error
+    }
+  }
+
+  if (parsed.provider === 'imdb' || parsed.provider === 'tmdb') {
+    const metaId = parsed.provider === 'imdb' ? parsed.id : `tmdb:${parsed.id}`;
+    try {
+      const res = await axios.get(
+        `https://v3-cinemeta.strem.io/meta/${stremioType}/${encodeURIComponent(metaId)}.json`,
+        { timeout: 5000 }
+      );
+      const imdbId = res.data?.meta?.imdb_id;
+      if (imdbId && String(imdbId).startsWith('tt')) {
+        found.set(`imdb:${imdbId}`, { provider: 'imdb', id: String(imdbId) });
+      }
+    } catch {
+      // Ignore Cinemeta error
+    }
+  }
+
+  const list = Array.from(found.values());
+  idMapCache.set(cacheKey, list);
+  return list;
+}
+
+async function searchSiloV2(cfg, itemType, parsed) {
+  const candidates = await resolveEquivalentIds(parsed, itemType, cfg);
+  const imdbCand = candidates.find((c) => c.provider === 'imdb');
+  const baseId = parsed.provider === 'imdb' ? parsed.id : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
+  const info = await resolveCinemetaInfo(
+    itemType === 'movie' ? 'movie' : 'series',
+    baseId,
+    parsed.season,
+    parsed.episode
+  );
+  const title = info?.name;
+  const session = await getValidSession(cfg, false);
+
+  if (!title) {
+    return { matches: [], candidates, session, method: 'None' };
+  }
+
+  const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
+    q: title,
+    type: itemType,
+    limit: 25,
+  });
+
+  const items = Array.isArray(data) ? data : data?.items || [];
+  const idMatches = items.filter((item) => Boolean(matchAnyCandidateId(item, candidates)));
+  const normTarget = normalizeTitle(title);
+  const exactTitle = idMatches.filter((item) => normalizeTitle(item.title) === normTarget);
+  const chosen = exactTitle.length > 0 ? exactTitle : idMatches;
+
+  if (chosen.length > 0) {
+    const matched = matchAnyCandidateId(chosen[0], candidates);
+    return {
+      matches: [chosen[0]],
+      candidates,
+      session: activeSession,
+      method: matched ? `ExternalId(${matched.provider}:${matched.id})` : `Title(${title})`,
+    };
+  }
+
+  return { matches: [], candidates, session: activeSession, method: 'None' };
+}
+
+async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
+  const epPath = SILO_V2_ROUTES.seriesEpisodesPath.replace('{seriesId}', encodeURIComponent(seriesContentId));
+  const targetEpNorm = normalizeTitle(meta?.epTitle);
+  const targetDate = meta?.epReleased ? String(meta.epReleased).slice(0, 10) : null;
+
+  const rankMetaMatches = (items) => {
+    if (!targetEpNorm) return items;
+    const exact = items.filter((ep) => normalizeTitle(ep.title) === targetEpNorm);
+    return exact.length > 0 ? exact : items;
+  };
+
+  const matchesEpisodeMeta = (ep) => {
+    const epNorm = normalizeTitle(ep.title);
+    const epDate = String(ep.air_date || '').slice(0, 10);
+    if (
+      targetEpNorm &&
+      epNorm &&
+      (epNorm === targetEpNorm || epNorm.includes(targetEpNorm) || targetEpNorm.includes(epNorm))
+    ) {
+      return true;
+    }
+    if (targetDate && epDate && epDate === targetDate) {
+      return true;
+    }
+    return false;
+  };
+
+  const primary = await siloV2Get(cfg, epPath, {
+    series_id: seriesContentId,
+    type: 'episode',
+    season_number: targetSeason,
+    limit: 200,
+  });
+  const primaryItems = Array.isArray(primary.data) ? primary.data : primary.data?.items || [];
+
+  const exactNum = primaryItems.filter(
+    (ep) =>
+      Number(ep.season_number) === Number(targetSeason) &&
+      Number(ep.episode_number) === Number(targetEpisode)
+  );
+  if (exactNum.length > 0) {
+    return { episodes: exactNum, session: primary.session };
+  }
+
+  const seasonMeta = rankMetaMatches(primaryItems.filter(matchesEpisodeMeta));
+  if (seasonMeta.length > 0) {
+    return { episodes: seasonMeta, session: primary.session };
+  }
+
+  const currentYear = new Date().getFullYear();
+  const airYear = meta?.epReleased ? parseInt(meta.epReleased.slice(0, 4), 10) : null;
+  const buckets = [...new Set([airYear, currentYear, currentYear - 1].filter((y) => y && y !== targetSeason))];
+
+  let latestSession = primary.session;
+  for (const bucket of buckets) {
+    const bucketRes = await siloV2Get(cfg, epPath, {
+      series_id: seriesContentId,
+      type: 'episode',
+      season_number: bucket,
+      limit: 200,
+    });
+    latestSession = bucketRes.session;
+    const bItems = Array.isArray(bucketRes.data) ? bucketRes.data : bucketRes.data?.items || [];
+    const found = rankMetaMatches(bItems.filter(matchesEpisodeMeta));
+    if (found.length > 0) {
+      return { episodes: found, session: latestSession };
+    }
+  }
+
+  const allRes = await siloV2Get(cfg, epPath, {
+    series_id: seriesContentId,
+    type: 'episode',
+    limit: 500,
+  });
+  latestSession = allRes.session;
+  const allItems = Array.isArray(allRes.data) ? allRes.data : allRes.data?.items || [];
+  const allMeta = rankMetaMatches(allItems.filter(matchesEpisodeMeta));
+  if (allMeta.length > 0) {
+    return { episodes: allMeta, session: latestSession };
+  }
+
+  return { episodes: [], session: latestSession };
+}
+
+function buildStreamCardsV2(item, session, seriesTitle = '') {
+  const contentId = item.content_id;
+  const versions = Array.isArray(item.versions) && item.versions.length > 0 ? item.versions : [null];
+  const baseStreamUrl = `${session.serverUrl}${SILO_V2_ROUTES.streamPath.replace(
+    '{itemId}',
+    encodeURIComponent(contentId)
+  )}`;
+
+  return versions.map((ver) => {
+    const specParts = [
+      ver?.resolution,
+      ver?.codec_video,
+      ver?.codec_audio,
+      ver?.container,
+      ver?.edition,
+    ].filter(Boolean);
+
+    const query = new URLSearchParams({ content_id: contentId });
+    if (ver?.file_id) query.set('file_id', ver.file_id);
+    query.set('token', session.authToken);
+
+    return {
+      name: ver?.resolution ? `Silo ${ver.resolution}` : 'Silo',
+      title: `${seriesTitle || item.title || 'Silo Stream'}\n${specParts.join(' · ') || 'Direct Play'}`,
+      url: `${baseStreamUrl}?${query.toString()}`,
+      behaviorHints: {
+        notWebReady: false,
+        bingeGroup: 'silo-v2',
+      },
+    };
+  });
+}
+
+function getManifest(configured = false) {
+  return {
+    id: 'org.silo.stremio.bridge.v2',
+    version: '2.0.0-alpha',
+    name: 'Silo Server (v2)',
+    description: 'Native /api/v2 stream resolver for Silo Server',
+    resources: ['stream'],
+    types: ['movie', 'series'],
+    idPrefixes: ['tt', 'tmdb:', 'tvdb:'],
+    catalogs: [],
+    behaviorHints: {
+      configurable: true,
+      configurationRequired: !configured,
+    },
+  };
+}
+
+app.get('/', (_req, res) => res.redirect('/configure'));
+app.get('/manifest.json', (_req, res) => res.json(getManifest(false)));
+app.get('/:config/manifest.json', (req, res) => {
+  const cfg = decodeConfig(req.params.config);
+  res.json(getManifest(Boolean(cfg?.serverUrl && cfg?.username)));
+});
+
+app.post('/api/auth', async (req, res) => {
+  const { serverUrl, username, password, profileId, pin } = req.body || {};
+  if (!serverUrl || !username) {
+    return res.status(400).json({ error: 'Server URL and Username are required.' });
+  }
+  try {
+    await authenticateSiloV2({ serverUrl, username, password, profileId, pin });
+    const tokenConfig = encodeConfig({
+      serverUrl: serverUrl.replace(/\/+$/, ''),
+      username,
+      password: password || '',
+      profileId: profileId || '',
+      pin: pin || '',
+    });
+    return res.json({ configToken: tokenConfig });
+  } catch (err) {
+    return res.status(err.response?.status || 500).json({
+      error: err.response?.data?.message || err.response?.data?.error || err.message,
+    });
+  }
+});
+
+async function computeStreams(cfg, type, id) {
+  const parsed = parseStremioId(id);
+  if (!parsed) return [];
+
+  const itemType = type === 'movie' ? 'movie' : 'series';
+  const { matches: foundItems, candidates, session, method } = await searchSiloV2(cfg, itemType, parsed);
+
+  let matches = [];
+  let activeSession = session;
+
+  if (type === 'movie') {
+    matches = foundItems;
+  } else if (type === 'series' && parsed.season !== null && parsed.episode !== null) {
+    const epMeta = await resolveEpisodeMetadata(candidates, parsed.season, parsed.episode);
+    for (const series of foundItems) {
+      const epRes = await getEpisodesV2(cfg, series.content_id, parsed.season, parsed.episode, epMeta);
+      activeSession = epRes.session;
+      matches.push(...epRes.episodes);
+    }
+  }
+
+  console.log(`[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`);
+  return matches.flatMap((item) => buildStreamCardsV2(item, activeSession, foundItems[0]?.title));
+}
+
+app.get('/:config/stream/:type/:id.json', async (req, res) => {
+  const { config, type, id } = req.params;
+  const cfg = decodeConfig(config);
+  if (!cfg?.serverUrl || !cfg?.username) {
+    return res.json({ streams: [] });
+  }
+
+  const cacheKey = `${config}::${type}::${id}`;
+  const now = Date.now();
+  const cached = streamCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return res.json({ streams: cached.streams });
+  }
+
+  if (inflightLookups.has(cacheKey)) {
+    try {
+      return res.json({ streams: await inflightLookups.get(cacheKey) });
+    } catch {
+      return res.json({ streams: [] });
+    }
+  }
+
+  const promise = (async () => {
+    try {
+      const streams = await computeStreams(cfg, type, id);
+      streamCache.set(cacheKey, { expiresAt: Date.now() + STREAM_CACHE_TTL_MS, streams });
+      return streams;
+    } catch (err) {
+      console.error('[SiloBridge v2] Stream lookup failed:', formatAxiosError(err));
+      return [];
+    } finally {
+      inflightLookups.delete(cacheKey);
+    }
+  })();
+
+  inflightLookups.set(cacheKey, promise);
+  return res.json({ streams: await promise });
+});
+
+app.get(['/configure', '/:config/configure'], (_req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(CONFIGURE_HTML);
+});
+
+app.listen(PORT, () => {
+  console.log(`Silo /api/v2 Stremio Bridge running on port ${PORT}`);
+});

@@ -15,7 +15,7 @@ const SILO_V2_ROUTES = {
   verifyPinPath: '/api/v2/profiles/{profileId}/verify-pin',
   refreshPath: '/api/v2/auth/refresh',
   searchItemsPath: '/api/v2/catalog',
-  seriesEpisodesPath: '/api/v2/catalog/items/{seriesId}/episodes',
+  seriesEpisodesPath: '/api/v2/catalog/series/{seriesId}/seasons/{seasonNumber}/episodes',
   playbackStartPath: '/api/v2/playback/start',
 };
 

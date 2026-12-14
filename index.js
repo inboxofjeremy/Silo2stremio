@@ -42,7 +42,8 @@ const CONFIGURE_HTML = [
   '    p.sub { font-size: 0.9rem; color: #9ca3af; margin: 0 0 20px; }',
   '    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: #d1d5db; }',
   '    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #374151; background: #0f1117; color: #fff; font-size: 0.95rem; margin-bottom: 14px; }',
-  '    input:focus { outline: none; border-color: #6366f1; }',
+  '    input:focus, select:focus { outline: none; border-color: #6366f1; }',
+  '    select { width:100%; box-sizing:border-box; padding:10px 12px; border-radius:8px; border:1px solid #374151; background:#0f1117; color:#fff; font-size:.95rem; margin-bottom:14px; }',
   '    .hint { font-size: 0.78rem; color: #9ca3af; margin: -10px 0 14px; }',
   '    button { width: 100%; padding: 11px; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; background: #6366f1; color: #fff; transition: background 0.15s; }',
   '    button:hover { background: #4f46e5; }',
@@ -66,8 +67,9 @@ const CONFIGURE_HTML = [
   '    <input id="username" type="text" placeholder="Username" required />',
   '    <label for="password">Password</label>',
   '    <input id="password" type="password" placeholder="Password" />',
-  '    <label for="profileId">Profile ID (optional)</label>',
-  '    <input id="profileId" type="text" placeholder="Optional profile ID" />',
+  '    <button type="button" id="loadProfilesBtn" class="btn-secondary" onclick="loadProfiles()">Find my Silo profiles</button>',
+  '    <label for="profileId" style="margin-top:14px">Choose Profile</label>',
+  '    <select id="profileId" disabled><option value="">Find profiles first</option></select>',
   '    <label for="pin">Profile PIN (optional)</label>',
   '    <input id="pin" type="password" placeholder="Optional PIN" />',
   '    <button id="connectBtn" onclick="connectSilo()">Generate Manifest URL</button>',
@@ -83,6 +85,25 @@ const CONFIGURE_HTML = [
   '  </div>',
   '  <script>',
   '    let generatedUrl = "";',
+  '    async function loadProfiles() {',
+  '      const btn = document.getElementById("loadProfilesBtn");',
+  '      const errorBox = document.getElementById("errorBox");',
+  '      const serverUrl = document.getElementById("serverUrl").value.trim();',
+  '      const username = document.getElementById("username").value.trim();',
+  '      const password = document.getElementById("password").value;',
+  '      errorBox.style.display = "none";',
+  '      if (!serverUrl || !username || !password) { errorBox.textContent = "Enter your Silo server URL, username, and password first."; errorBox.style.display = "block"; return; }',
+  '      btn.disabled = true; btn.textContent = "Finding profiles...";',
+  '      try {',
+  '        const res = await fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ serverUrl, username, password }) });',
+  '        const data = await res.json(); if (!res.ok) throw new Error(data.error || "Could not load profiles");',
+  '        const select = document.getElementById("profileId"); select.innerHTML = "";',
+  '        for (const profile of data.profiles || []) { const option = document.createElement("option"); option.value = profile.id; option.textContent = profile.name + (profile.is_primary ? " (Primary)" : "") + (profile.has_pin ? " — PIN required" : ""); select.appendChild(option); }',
+  '        if (!select.options.length) throw new Error("Silo returned no profiles for this account.");',
+  '        select.disabled = false; const primary = (data.profiles || []).find(p => p.is_primary); if (primary) select.value = primary.id;',
+  '      } catch (err) { errorBox.textContent = err.message; errorBox.style.display = "block"; }',
+  '      finally { btn.disabled = false; btn.textContent = "Find my Silo profiles"; }',
+  '    }',
   '    async function connectSilo() {',
   '      const btn = document.getElementById("connectBtn");',
   '      const errorBox = document.getElementById("errorBox");',
@@ -94,8 +115,8 @@ const CONFIGURE_HTML = [
   '      const password = document.getElementById("password").value;',
   '      const profileId = document.getElementById("profileId").value.trim();',
   '      const pin = document.getElementById("pin").value.trim();',
-  '      if (!serverUrl || !username) {',
-  '        errorBox.textContent = "Please enter both Server URL and Username.";',
+  '      if (!serverUrl || !username || !profileId) {',
+  '        errorBox.textContent = "Enter your server URL and username, then click Find my Silo profiles and choose one.";',
   '        errorBox.style.display = "block";',
   '        return;',
   '      }',
@@ -543,6 +564,30 @@ app.get('/manifest.json', (_req, res) => res.json(getManifest(false)));
 app.get('/:config/manifest.json', (req, res) => {
   const cfg = decodeConfig(req.params.config);
   res.json(getManifest(Boolean(cfg?.serverUrl && cfg?.username)));
+});
+
+app.post('/api/profiles', async (req, res) => {
+  const { serverUrl, username, password } = req.body || {};
+  if (!serverUrl || !username || !password) {
+    return res.status(400).json({ error: 'Server URL, username, and password are required.' });
+  }
+  try {
+    const baseUrl = String(serverUrl).replace(/\/+$/, '');
+    const loginRes = await axios.post(`${baseUrl}${SILO_V2_ROUTES.loginPath}`, {
+      username, password,
+    }, { timeout: 20000 });
+    const accessToken = loginRes.data?.access_token;
+    if (!accessToken) throw new Error('Silo login did not return an access token.');
+    const profilesRes = await axios.get(`${baseUrl}/api/v2/profiles`, {
+      headers: { Authorization: `Bearer ${accessToken}` }, timeout: 15000,
+    });
+    const profiles = Array.isArray(profilesRes.data?.items) ? profilesRes.data.items : [];
+    return res.json({ profiles: profiles.map(({ id, name, is_primary, has_pin }) => ({ id, name, is_primary, has_pin })) });
+  } catch (err) {
+    return res.status(err.response?.status || 500).json({
+      error: err.response?.data?.message || err.response?.data?.error || err.message,
+    });
+  }
 });
 
 app.post('/api/auth', async (req, res) => {

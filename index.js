@@ -30,6 +30,12 @@ const EPISODE_SUBPATH_CANDIDATES = [
   '/api/v2/catalog/series/{seriesId}/episodes',
 ];
 
+const ITEM_DETAIL_CANDIDATES = [
+  '/api/v2/catalog/{itemId}',
+  '/api/v2/items/{itemId}',
+  '/api/v2/catalog/items/{itemId}',
+];
+
 const STREAM_CANDIDATES = [
   '/api/v2/playback/stream',
   '/api/v2/stream',
@@ -401,6 +407,7 @@ function matchCatalogItemId(item, provider, targetId) {
   if (p === 'imdb' && item.imdb_id && String(item.imdb_id) === String(targetId)) return true;
   if (p === 'tmdb' && item.tmdb_id && String(item.tmdb_id) === String(targetId)) return true;
   if (p === 'tvdb' && item.tvdb_id && String(item.tvdb_id) === String(targetId)) return true;
+  if (p === 'tvdb' && String(item.content_id || '').includes(`tvdb-${targetId}`)) return true;
   return false;
 }
 
@@ -529,6 +536,25 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
     }
   }
 
+  if (itemType === 'series') {
+    const imdbEntry = Array.from(found.values()).find((c) => c.provider === 'imdb');
+    const tvdbEntry = Array.from(found.values()).find((c) => c.provider === 'tvdb');
+    if (imdbEntry?.id || tvdbEntry?.id) {
+      try {
+        const lookupUrl = imdbEntry?.id
+          ? `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbEntry.id)}`
+          : `https://api.tvmaze.com/lookup/shows?thetvdb=${encodeURIComponent(tvdbEntry.id)}`;
+        const showRes = await axios.get(lookupUrl, { timeout: 5000 });
+        const tvdbId = showRes.data?.externals?.thetvdb;
+        if (tvdbId) {
+          found.set(`tvdb:${tvdbId}`, { provider: 'tvdb', id: String(tvdbId) });
+        }
+      } catch {
+        // Ignore TVMaze lookup miss
+      }
+    }
+  }
+
   const list = Array.from(found.values());
   idMapCache.set(cacheKey, list);
   return list;
@@ -537,6 +563,7 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
 async function searchSiloV2(cfg, itemType, parsed) {
   const candidates = await resolveEquivalentIds(parsed, itemType, cfg);
   const imdbCand = candidates.find((c) => c.provider === 'imdb');
+  const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
   const baseId = parsed.provider === 'imdb' ? parsed.id : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
   const info = await resolveCinemetaInfo(
     itemType === 'movie' ? 'movie' : 'series',
@@ -547,19 +574,20 @@ async function searchSiloV2(cfg, itemType, parsed) {
   const title = info?.name;
   const session = await getValidSession(cfg, false);
 
-  if (!title) {
+  if (!title && !tvdbCand?.id) {
     return { matches: [], candidates, session, method: 'None' };
   }
 
+  const queryTitle = title || '';
   const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
-    q: title,
+    q: queryTitle,
     type: itemType,
     limit: 25,
   });
 
   const items = Array.isArray(data) ? data : data?.items || [];
   const idMatches = items.filter((item) => Boolean(matchAnyCandidateId(item, candidates)));
-  const normTarget = normalizeTitle(title);
+  const normTarget = normalizeTitle(queryTitle);
   const exactTitle = idMatches.filter((item) => normalizeTitle(item.title) === normTarget);
   const chosen = exactTitle.length > 0 ? exactTitle : idMatches;
 
@@ -569,7 +597,16 @@ async function searchSiloV2(cfg, itemType, parsed) {
       matches: [chosen[0]],
       candidates,
       session: activeSession,
-      method: matched ? `ExternalId(${matched.provider}:${matched.id})` : `Title(${title})`,
+      method: matched ? `ExternalId(${matched.provider}:${matched.id})` : `Title(${queryTitle})`,
+    };
+  }
+
+  if (itemType === 'series' && tvdbCand?.id) {
+    return {
+      matches: [{ content_id: `series-tvdb-${tvdbCand.id}`, title: queryTitle || `TVDB ${tvdbCand.id}` }],
+      candidates,
+      session: activeSession,
+      method: `SyntheticTVDB(${tvdbCand.id})`,
     };
   }
 
@@ -592,7 +629,33 @@ function extractInlineEpisodes(seriesItem) {
   return list;
 }
 
-async function getEpisodesV2(cfg, seriesItem, targetSeason, targetEpisode, meta = null) {
+function extractTvdbSeriesId(seriesItem, candidates = []) {
+  const fromContentId = String(seriesItem?.content_id || '').match(/tvdb-(\d+)/i)?.[1];
+  if (fromContentId) return fromContentId;
+  if (seriesItem?.tvdb_id) return String(seriesItem.tvdb_id);
+  const cand = candidates.find((c) => c.provider === 'tvdb');
+  return cand?.id ? String(cand.id) : null;
+}
+
+async function fetchItemByDirectId(cfg, itemId) {
+  let latestSession = await getValidSession(cfg, false);
+  for (const tpl of ITEM_DETAIL_CANDIDATES) {
+    const path = tpl.replace('{itemId}', encodeURIComponent(itemId));
+    try {
+      const res = await siloV2Get(cfg, path, {}, 0, true);
+      latestSession = res.session;
+      const item = res.data?.item || res.data;
+      if (item && (item.content_id || item.id || item.title)) {
+        return { item: { ...item, content_id: item.content_id || item.id || itemId }, session: latestSession };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return { item: null, session: latestSession };
+}
+
+async function getEpisodesV2(cfg, seriesItem, targetSeason, targetEpisode, meta = null, candidates = []) {
   const seriesContentId = seriesItem.content_id;
   const seriesTitle = seriesItem.title || '';
   const targetEpNorm = normalizeTitle(meta?.epTitle);
@@ -627,6 +690,12 @@ async function getEpisodesV2(cfg, seriesItem, targetSeason, targetEpisode, meta 
         Number(ep.episode_number) === Number(targetEpisode)
     );
     if (exactNum.length > 0) return exactNum;
+
+    const suffixMatches = items.filter((ep) =>
+      String(ep.content_id || '').endsWith(`-${Number(targetSeason)}-${Number(targetEpisode)}`)
+    );
+    if (suffixMatches.length > 0) return suffixMatches;
+
     return rankMetaMatches(items.filter(matchesEpisodeMeta));
   };
 
@@ -641,26 +710,50 @@ async function getEpisodesV2(cfg, seriesItem, targetSeason, targetEpisode, meta 
     }
   }
 
-  // 2. Query /api/v2/catalog using series title + type=episode (without unknown series_id param)
-  if (seriesTitle) {
+  // 2. Try direct episode content_id lookup when TVDB series ID is known (e.g. episode-tvdb-485972-1-1)
+  const tvdbSeriesId = extractTvdbSeriesId(seriesItem, candidates);
+  if (tvdbSeriesId) {
+    const directEpId = `episode-tvdb-${tvdbSeriesId}-${Number(targetSeason)}-${Number(targetEpisode)}`;
     try {
-      const catRes = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
-        q: seriesTitle,
-        type: 'episode',
-        limit: 200,
-      });
-      latestSession = catRes.session;
-      const catItems = Array.isArray(catRes.data) ? catRes.data : catRes.data?.items || [];
-      const found = pickEpisode(catItems);
+      const catById = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, { id: directEpId }, 0, true);
+      latestSession = catById.session;
+      const items = Array.isArray(catById.data) ? catById.data : catById.data?.items || [];
+      const found = pickEpisode(items);
       if (found.length > 0) {
         return { episodes: found, session: latestSession };
       }
     } catch {
-      // Fall through to sub-path discovery
+      // Fall through
+    }
+
+    const directRes = await fetchItemByDirectId(cfg, directEpId);
+    latestSession = directRes.session;
+    if (directRes.item) {
+      return { episodes: [directRes.item], session: latestSession };
     }
   }
 
-  // 3. Try known or candidate sub-routes for series episodes
+  // 3. Query /api/v2/catalog using series title (with and without type=episode)
+  if (seriesTitle) {
+    for (const params of [
+      { q: seriesTitle, type: 'episode', limit: 200 },
+      { q: seriesTitle, limit: 200 },
+    ]) {
+      try {
+        const catRes = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, params, 0, true);
+        latestSession = catRes.session;
+        const catItems = Array.isArray(catRes.data) ? catRes.data : catRes.data?.items || [];
+        const found = pickEpisode(catItems);
+        if (found.length > 0) {
+          return { episodes: found, session: latestSession };
+        }
+      } catch {
+        // Try next query variant
+      }
+    }
+  }
+
+  // 4. Try known or candidate sub-routes for series episodes
   const subPathList = SILO_V2_ROUTES.seriesEpisodesPath
     ? [SILO_V2_ROUTES.seriesEpisodesPath]
     : EPISODE_SUBPATH_CANDIDATES;
@@ -778,7 +871,7 @@ async function computeStreams(cfg, type, id) {
   } else if (type === 'series' && parsed.season !== null && parsed.episode !== null) {
     const epMeta = await resolveEpisodeMetadata(candidates, parsed.season, parsed.episode);
     for (const series of foundItems) {
-      const epRes = await getEpisodesV2(cfg, series, parsed.season, parsed.episode, epMeta);
+      const epRes = await getEpisodesV2(cfg, series, parsed.season, parsed.episode, epMeta, candidates);
       activeSession = epRes.session;
       matches.push(...epRes.episodes);
     }

@@ -618,9 +618,12 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, sea
     ? `${title || 'Silo'}\nSE${String(season).padStart(2, '0')} - E${String(episode).padStart(2, '0')}`
     : `${title || item.title || 'Silo'}`;
 
+
   return {
     name: 'Silo',
-    title: `${displayTitle}\n${parts.join(' · ') || 'Original file'}`,
+    title: title || item.title || 'Silo',
+    season: Number.isInteger(season) ? season : undefined,
+    episode: Number.isInteger(episode) ? episode : undefined,
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
   };

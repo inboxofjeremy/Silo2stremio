@@ -632,24 +632,34 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
   };
 }
 
-async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
+
+async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', seriesId = null) {
   const versions = Array.isArray(item.versions) ? item.versions : [];
 
-  console.log('[SiloBridge DEBUG] Episode:', item.title || item.name || '(no title)');
-  console.log('[SiloBridge DEBUG] Version count:', versions.length);
+  let season = null;
+  let episode = null;
 
-  if (versions.length) {
-    console.log('[SiloBridge DEBUG] Version fields:', Object.keys(versions[0]));
-    console.log('[SiloBridge DEBUG] Version details:', JSON.stringify(versions[0], null, 2));
-    console.log('[SiloBridge DEBUG] Has media_file_id:', Boolean(versions[0].media_file_id));
-    console.log('[SiloBridge DEBUG] Has file_id:', Boolean(versions[0].file_id));
+  if (seriesId) {
+    const idParts = String(seriesId).split(':');
+    if (idParts.length >= 3) {
+      season = Number(idParts[1]);
+      episode = Number(idParts[2]);
+    }
   }
 
   const cards = [];
 
   for (const version of versions.slice(0, 5)) {
     try {
-      const card = await createPlaybackStream(cfg, item, version, seriesTitle, addonBaseUrl);
+      const card = await createPlaybackStream(
+        cfg,
+        item,
+        version,
+        seriesTitle,
+        addonBaseUrl,
+        season,
+        episode
+      );
       if (card) cards.push(card);
     } catch (err) {
       console.error('[SiloBridge] Playback start failed:', err.response?.status || '', err.response?.data || err.message);
@@ -659,6 +669,7 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
   console.log('[SiloBridge DEBUG] Stream cards created:', cards.length);
   return cards;
 }
+
 
 function getManifest(configured = false, cfg = null) {
   return {

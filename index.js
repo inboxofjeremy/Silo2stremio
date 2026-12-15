@@ -712,6 +712,12 @@ app.post('/api/auth', async (req, res) => {
     });
     return res.json({ configToken: tokenConfig });
   } catch (err) {
+    console.error('[SiloBridge] /api/auth failed:', {
+  status: err.response?.status,
+  url: err.config?.url,
+  response: err.response?.data,
+  message: err.message
+});
     return res.status(err.response?.status || 500).json({
       error: err.response?.data?.message || err.response?.data?.error || err.message,
     });

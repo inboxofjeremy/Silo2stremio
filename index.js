@@ -654,14 +654,14 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   for (const version of versions.slice(0, 5)) {
     try {
       const card = await createPlaybackStream(
-      
+      cfg,
         item,
         version,
         seriesTitle,
         addonBaseUrl,
         season,
-        episode,
-        cfg
+        episode
+        
       );
       if (card) cards.push(card);
     } catch (err) {

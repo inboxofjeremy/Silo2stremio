@@ -537,7 +537,6 @@ function episodeMatchesExternalIds(ep, ids) {
     (ids.tvdb && ep.tvdb_id && String(ep.tvdb_id) === ids.tvdb)
   );
 }
-
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
   let seasonResults = [];
   let activeSession = null;
@@ -668,72 +667,6 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
 
   const hydrated = [];
 
-  for (const ep of matched) {
-    try {
-      const watchPath = `/api/v2/watch/${encodeURIComponent(ep.content_id)}`;
-      const watchResult = await siloV2Get(cfg, watchPath);
-      activeSession = watchResult.session || activeSession;
-
-      const watchData = watchResult.data || {};
-      hydrated.push({ ...ep, ...watchData });
-
-      console.log(
-        '[SiloBridge DEBUG] Episode watch data:',
-        ep.title,
-        'versions:',
-        Array.isArray(watchData.versions) ? watchData.versions.length : 0
-      );
-    } catch (err) {
-      console.error(
-        '[SiloBridge] Episode watch lookup failed:',
-        ep.title,
-        err.response?.status || '',
-        err.response?.data || err.message
-      );
-    }
-  }
-
-  return { episodes: hydrated, session: activeSession };
-}
-
-      for (const seasonResult of batchResults) {
-        if (!seasonResult) continue;
-        activeSession = seasonResult.session || activeSession;
-        const data = seasonResult.data || {};
-        const episodes = Array.isArray(data) ? data : (data.items || []);
-        seasonResults.push(...episodes);
-      }
-    }
-  }
-
-  let matched = requestedIds
-    ? seasonResults.filter((ep) => episodeMatchesExternalIds(ep, requestedIds))
-    : [];
-
-  // If external IDs cannot be obtained, use only the exact requested numbering.
-  // Never use title or air-date matching: those can select the wrong recording.
-  if (!requestedIds) {
-    const epPath = SILO_V2_ROUTES.seriesEpisodesPath
-      .replace('{seriesId}', encodeURIComponent(seriesContentId))
-      .replace('{seasonNumber}', encodeURIComponent(String(targetSeason)));
-    const result = await siloV2Get(cfg, epPath);
-    activeSession = result.session || activeSession;
-    const data = result.data || {};
-    const items = Array.isArray(data) ? data : (data.items || []);
-    matched = items.filter(
-      (ep) =>
-        Number(ep.season_number) === Number(targetSeason) &&
-        Number(ep.episode_number) === Number(targetEpisode)
-    );
-  }
-
-  if (requestedIds && !matched.length) {
-    console.log(
-      '[SiloBridge DEBUG] No Silo episode matched the requested external IDs; refusing title/date fallback.'
-    );
-  }
-
-  const hydrated = [];
   for (const ep of matched) {
     try {
       const watchPath = `/api/v2/watch/${encodeURIComponent(ep.content_id)}`;

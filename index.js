@@ -575,6 +575,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
   };
 }
 
+
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
   const session = await getValidSession(cfg);
   const fileId = version?.media_file_id || version?.file_id;
@@ -611,12 +612,24 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
     version?.edition
   ].filter(Boolean);
 
- return {
-  name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
-  title: `${title || item.title || 'Silo'} · ${parts.join(' · ') || 'Original file'}`,
-  url: `${addonBaseUrl}/__media/${mediaKey}`,
-  behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
-};
+  const isEpisode =
+    item?.season !== undefined &&
+    item?.episode !== undefined;
+
+  let displayTitle = title || item.title || 'Silo';
+
+  if (isEpisode) {
+    const season = String(item.season).padStart(2, '0');
+    const episode = String(item.episode).padStart(2, '0');
+    displayTitle += `\nSE${season} - E${episode}`;
+  }
+
+  return {
+    name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
+    title: `${displayTitle}\n${parts.join(' · ') || 'Original file'}`,
+    url: `${addonBaseUrl}/__media/${mediaKey}`,
+    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
+  };
 }
 
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {

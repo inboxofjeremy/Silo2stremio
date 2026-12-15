@@ -723,25 +723,74 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
   if (!parsed) return [];
 
   const itemType = type === 'movie' ? 'movie' : 'series';
-  const { matches: foundItems, candidates, session, method } = await searchSiloV2(cfg, itemType, parsed);
+  const { matches: foundItems, candidates, method } =
+    await searchSiloV2(cfg, itemType, parsed);
 
   let matches = [];
-  let activeSession = session;
 
   if (type === 'movie') {
-    matches = foundItems;
-  } else if (type === 'series' && parsed.season !== null && parsed.episode !== null) {
-    const epMeta = await resolveEpisodeMetadata(candidates, parsed.season, parsed.episode);
+    for (const item of foundItems) {
+      const watch = await siloV2Get(
+        cfg,
+        `/api/v2/watch/${encodeURIComponent(item.content_id)}`
+      );
+
+      const watchItem = watch.data || {};
+      const versions = Array.isArray(watchItem.versions)
+        ? watchItem.versions
+        : [];
+
+      console.log(
+        '[SiloBridge DEBUG] Movie watch data:',
+        watchItem.title || item.title,
+        'versions:',
+        versions.length
+      );
+
+      if (versions.length) {
+        matches.push({ ...item, ...watchItem });
+      }
+    }
+  } else if (
+    type === 'series' &&
+    parsed.season !== null &&
+    parsed.episode !== null
+  ) {
+    const epMeta = await resolveEpisodeMetadata(
+      candidates,
+      parsed.season,
+      parsed.episode
+    );
+
     for (const series of foundItems) {
-      const epRes = await getEpisodesV2(cfg, series.content_id, parsed.season, parsed.episode, epMeta);
-      activeSession = epRes.session;
+      const epRes = await getEpisodesV2(
+        cfg,
+        series.content_id,
+        parsed.season,
+        parsed.episode,
+        epMeta
+      );
       matches.push(...epRes.episodes);
     }
   }
 
-  console.log(`[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`);
+  console.log(
+    `[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`
+  );
+
   const streams = [];
-  for (const item of matches) streams.push(...await buildStreamCardsV2(item, cfg, addonBaseUrl, foundItems[0]?.title));
+
+  for (const item of matches) {
+    streams.push(
+      ...await buildStreamCardsV2(
+        item,
+        cfg,
+        addonBaseUrl,
+        foundItems[0]?.title
+      )
+    );
+  }
+
   return streams;
 }
 

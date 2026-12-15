@@ -129,7 +129,7 @@ const CONFIGURE_HTML = [
   '        const res = await fetch("/api/auth", {',
   '          method: "POST",',
   '          headers: { "Content-Type": "application/json" },',
-  '          body: JSON.stringify({ serverUrl, username, password, profileId, pin })',
+  '          body: JSON.stringify({ serverUrl, username, password, profileId, pin, addonName })',
   '        });',
   '        const data = await res.json();',
   '        if (!res.ok) throw new Error(data.error || "Login failed");',

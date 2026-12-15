@@ -627,6 +627,7 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
 
   if (versions.length) {
     console.log('[SiloBridge DEBUG] Version fields:', Object.keys(versions[0]));
+    console.log('[SiloBridge DEBUG] Version details:', JSON.stringify(versions[0], null, 2));
     console.log('[SiloBridge DEBUG] Has media_file_id:', Boolean(versions[0].media_file_id));
     console.log('[SiloBridge DEBUG] Has file_id:', Boolean(versions[0].file_id));
   }

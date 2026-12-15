@@ -577,51 +577,49 @@ subtitle_fidelity_preference: 'compatible',
 
 
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
- 
-const session = await getValidSession(cfg);
-const fileId = version?.media_file_id || version?.file_id;
-if (!fileId) return null;
+  const session = await getValidSession(cfg);
+  const fileId = version?.media_file_id || version?.file_id;
+  if (!fileId) return null;
 
-const capabilitiesResult = await siloV2Get(
-  cfg,
-  '/api/v2/playback/capabilities'
-);
+  const response = await axios.post(
+    `${session.serverUrl}/api/v2/direct-download/links`,
+    { file_id: String(fileId) },
+    { headers: buildV2Headers(session), timeout: 30000 }
+  );
 
-const installationId = capabilitiesResult.data?.installation_id;
-
-if (!installationId) {
-  console.error('[SiloBridge] Playback capabilities did not return an installation_id');
-  return null;
-}
-
-console.log('[SiloBridge DEBUG] Playback installation ID retrieved');
-
-  const response = await axios.post(`${session.serverUrl}${SILO_V2_ROUTES.playbackStartPath}`,
-playbackRequestBody(session.profileId, fileId, installationId),
-  { headers: buildV2Headers(session), timeout: 30000 });
-  console.log('[SiloBridge DEBUG] Source audio codec:', version.codec_audio);
-console.log('[SiloBridge DEBUG] Source video codec:', version.codec_video);
-  console.log('[SiloBridge DEBUG] All audio tracks:', JSON.stringify(version.audio_tracks, null, 2));
-  const decision = response.data || {};
-  console.log('[SiloBridge DEBUG] Full playback decision:', JSON.stringify(decision, null, 2));
-  if (decision.outcome !== 'playable' || !decision.session_id || !decision.playback_plan?.stream?.url) {
-    console.warn('[SiloBridge] Silo playback not playable:', decision.outcome || 'unknown');
+  const link = response.data || {};
+  if (!link.url || !link.expires_at) {
+    console.warn('[SiloBridge] Silo did not return a valid original-file link.');
     return null;
   }
-  const stream = decision.playback_plan.stream;
-  const target = new URL(stream.url, session.serverUrl).toString();
+
+  const target = new URL(link.url, session.serverUrl).toString();
   const mediaKey = crypto.randomBytes(18).toString('base64url');
-  const targetHeaders = { ...(stream.headers || {}) };
-  if (new URL(target).origin === new URL(session.serverUrl).origin) Object.assign(targetHeaders, buildV2Headers(session));
-  mediaTargets.set(mediaKey, { url: target, headers: targetHeaders, serverUrl: session.serverUrl, expiresAt: Date.now() + 4 * 60 * 60 * 1000 });
-  const parts = [version?.resolution, version?.codec_video, version?.codec_audio, version?.container, version?.edition].filter(Boolean);
+  const expiresAt = Date.parse(link.expires_at);
+
+  mediaTargets.set(mediaKey, {
+    url: target,
+    headers: {},
+    serverUrl: session.serverUrl,
+    expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 10 * 60 * 1000,
+  });
+
+  const parts = [
+    version?.resolution,
+    version?.codec_video,
+    version?.codec_audio,
+    version?.container,
+    version?.edition
+  ].filter(Boolean);
+
   return {
     name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
-    title: `${title || item.title || 'Silo'}\n${parts.join(' · ') || 'Playback'}`,
+    title: `${title || item.title || 'Silo'}\n${parts.join(' · ') || 'Original file'}`,
     url: `${addonBaseUrl}/__media/${mediaKey}`,
-    behaviorHints: { notWebReady: false, bingeGroup: 'silo-v2' },
+    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
   };
 }
+
 
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
   const versions = Array.isArray(item.versions) ? item.versions : [];

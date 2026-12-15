@@ -205,7 +205,7 @@ async function authenticateSiloV2(cfg) {
   if (cfg.pin) {
     const pinPath = SILO_V2_ROUTES.verifyPinPath.replace('{profileId}', encodeURIComponent(profileId));
     const pinRes = await axios.post(`${baseUrl}${pinPath}`, { pin: String(cfg.pin) }, {
-      headers: { Authorization: `Bearer ${tokens.access_token}`, 'X-Profile-Id': profileId }, timeout: 15000,
+      headers: { Authorization: `Bearer ${tokens.access_token}` }, timeout: 15000,
     });
     if (!pinRes.data?.valid || !pinRes.data?.profile_token) throw new Error('Silo rejected the profile PIN. No automatic PIN retry was attempted.');
     profileToken = pinRes.data.profile_token;

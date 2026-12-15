@@ -629,9 +629,11 @@ console.log('[SiloBridge DEBUG] Stream display:', {
 
 return {
   
-  title: isEpisode
-    ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
-    : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
+
+name: '',
+title: isEpisode
+  ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
+  : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
   url: `${addonBaseUrl}/__media/${mediaKey}`,
   behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
 };
@@ -658,13 +660,14 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   for (const version of versions.slice(0, 5)) {
     try {
       const card = await createPlaybackStream(
-        cfg,
+      
         item,
         version,
         seriesTitle,
         addonBaseUrl,
         season,
-        episode
+        episode,
+        cfg
       );
       if (card) cards.push(card);
     } catch (err) {

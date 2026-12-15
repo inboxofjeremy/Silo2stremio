@@ -625,7 +625,8 @@ console.log('[SiloBridge DEBUG] Stream display:', {
   itemTitle: item.title
 });
   return {
- title: isEpisode,
+
+  title: isEpisode
     ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
     : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
   url: `${addonBaseUrl}/__media/${mediaKey}`,

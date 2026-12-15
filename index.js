@@ -624,15 +624,18 @@ console.log('[SiloBridge DEBUG] Stream display:', {
   episode: episode,
   itemTitle: item.title
 });
+  
+  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
+
   return {
     name: 'Silo',
-    title: title || item.title || 'Silo',
-    season: Number.isInteger(season) ? season : undefined,
-    episode: Number.isInteger(episode) ? episode : undefined,
+    title: isEpisode
+      ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
+      : title || item.title || 'Silo',
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
   };
-}
+
 
 
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', seriesId = null) {

@@ -117,6 +117,7 @@ const CONFIGURE_HTML = [
   '      const password = document.getElementById("password").value;',
   '      const profileId = document.getElementById("profileId").value.trim();',
   '      const pin = document.getElementById("pin").value.trim();',
+  '      const addonName = document.getElementById("addonName").value.trim();',
   '      if (!serverUrl || !username || !profileId) {',
   '        errorBox.textContent = "Enter your server URL and username, then click Find my Silo profiles and choose one.";',
   '        errorBox.style.display = "block";',

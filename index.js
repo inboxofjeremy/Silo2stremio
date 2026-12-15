@@ -796,6 +796,7 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
     `[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`
   );
 
+
   const streams = [];
 
   for (const item of matches) {
@@ -804,13 +805,15 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
         item,
         cfg,
         addonBaseUrl,
-        foundItems[0]?.title
+        foundItems[0]?.title,
+        type === 'series' ? id : null
       )
     );
   }
 
   return streams;
 }
+
 
 app.get('/:config/stream/:type/:id.json', async (req, res) => {
   const { config, type, id } = req.params;

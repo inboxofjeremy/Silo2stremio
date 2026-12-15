@@ -222,6 +222,18 @@ async function authenticateSiloV2(cfg) {
   return session;
 }
 
+function buildV2Headers(session) {
+  const headers = {
+    Authorization: `Bearer ${session.authToken}`,
+  };
+  if (session.profileId) {
+    headers['X-Profile-Id'] = session.profileId;
+  }
+  if (session.profileToken) {
+    headers['X-Profile-Token'] = session.profileToken;
+  }
+  return headers;
+}
 async function getValidSession(cfg, forceRefresh = false) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const cacheKey = `${baseUrl}::${cfg.username}::${cfg.profileId || ''}`;
@@ -238,19 +250,6 @@ async function getValidSession(cfg, forceRefresh = false) {
     sessionCache.delete(cacheKey);
     throw new Error('Silo session refresh failed. Re-open the addon configuration and connect again.');
   }
-}
-
-function buildV2Headers(session) {
-  const headers = {
-    Authorization: `Bearer ${session.authToken}`,
-  };
-  if (session.profileId) {
-    headers['X-Profile-Id'] = session.profileId;
-  }
-  if (session.profileToken) {
-    headers['X-Profile-Token'] = session.profileToken;
-  }
-  return headers;
 }
 
 async function siloV2Get(cfg, path, params = {}, attempt = 0) {
@@ -272,7 +271,7 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
       await sleep(750 * (attempt + 1));
       return siloV2Get(cfg, path, params, attempt + 1);
     }
-        console.error(
+    console.error(
       '[SiloBridge] Failed Silo GET:',
       `${session.serverUrl}${path}`,
       'HTTP:',
@@ -485,7 +484,6 @@ async function searchSiloV2(cfg, itemType, parsed) {
 
   return { matches: [], candidates, session: activeSession, method: 'None' };
 }
-
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
   const epPath = SILO_V2_ROUTES.seriesEpisodesPath
     .replace('{seriesId}', encodeURIComponent(seriesContentId))
@@ -547,7 +545,6 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
 
 const mediaTargets = new Map();
 
-
 function playbackRequestBody(profileId, fileId, installationId) {
   return {
     installation_id: String(installationId),
@@ -557,7 +554,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
     profile_id: String(profileId),
     playback_attempt_id: crypto.randomUUID(),
     quality_preference: 'auto',
-subtitle_fidelity_preference: 'compatible',
+    subtitle_fidelity_preference: 'compatible',
     client_capabilities: {
       video_evidence: 'declared',
       audio_evidence: 'declared',
@@ -577,7 +574,6 @@ subtitle_fidelity_preference: 'compatible',
     },
   };
 }
-
 
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
   const session = await getValidSession(cfg);
@@ -623,7 +619,6 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
   };
 }
 
-
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
   const versions = Array.isArray(item.versions) ? item.versions : [];
 
@@ -651,11 +646,11 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {
   return cards;
 }
 
-function getManifest(configured = false) {
+function getManifest(configured = false, cfg = null) {
   return {
     id: 'org.silo.stremio.bridge.v2',
     version: '2.0.0-alpha',
-    name: 'Silo Server (v2)',
+    name: cfg?.addonName || 'Silo Server',
     description: 'Native /api/v2 stream resolver for Silo Server',
     resources: ['stream'],
     types: ['movie', 'series'],
@@ -667,12 +662,11 @@ function getManifest(configured = false) {
     },
   };
 }
-
 app.get('/', (_req, res) => res.redirect('/configure'));
 app.get('/manifest.json', (_req, res) => res.json(getManifest(false)));
 app.get('/:config/manifest.json', (req, res) => {
   const cfg = decodeConfig(req.params.config);
-  res.json(getManifest(Boolean(cfg?.serverUrl && cfg?.username)));
+  res.json(getManifest(Boolean(cfg?.serverUrl && cfg?.username), cfg));
 });
 
 app.post('/api/profiles', async (req, res) => {
@@ -700,7 +694,7 @@ app.post('/api/profiles', async (req, res) => {
 });
 
 app.post('/api/auth', async (req, res) => {
-  const { serverUrl, username, password, profileId, pin } = req.body || {};
+  const { serverUrl, username, password, profileId, pin, addonName } = req.body || {};
   if (!serverUrl || !username) {
     return res.status(400).json({ error: 'Server URL and Username are required.' });
   }
@@ -712,15 +706,16 @@ app.post('/api/auth', async (req, res) => {
       password: password || '',
       profileId: profileId || '',
       pin: pin || '',
+      addonName: String(addonName || '').trim().slice(0, 50) || 'Silo Server',
     });
     return res.json({ configToken: tokenConfig });
   } catch (err) {
     console.error('[SiloBridge] /api/auth failed:', {
-  status: err.response?.status,
-  url: err.config?.url,
-  response: err.response?.data,
-  message: err.message
-});
+      status: err.response?.status,
+      url: err.config?.url,
+      response: err.response?.data,
+      message: err.message
+    });
     return res.status(err.response?.status || 500).json({
       error: err.response?.data?.message || err.response?.data?.error || err.message,
     });
@@ -832,7 +827,6 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
       streamCache.set(cacheKey, { expiresAt: Date.now() + STREAM_CACHE_TTL_MS, streams });
       return streams;
     } catch (err) {
-
       console.error(
         '[SiloBridge v2] Stream lookup failed:',
         'HTTP:', err.response?.status || '',
@@ -851,13 +845,23 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
 
 app.get('/__media/:mediaKey', async (req, res) => {
   const target = mediaTargets.get(req.params.mediaKey);
-  if (!target || (target.expiresAt && target.expiresAt < Date.now())) { mediaTargets.delete(req.params.mediaKey); return res.status(404).send('Playback session expired. Request the stream again.'); }
+  if (!target || (target.expiresAt && target.expiresAt < Date.now())) {
+    mediaTargets.delete(req.params.mediaKey);
+    return res.status(404).send('Playback session expired. Request the stream again.');
+  }
   try {
     const headers = { ...target.headers };
     if (req.headers.range) headers.Range = req.headers.range;
-    const upstream = await axios.get(target.url, { headers, responseType: 'stream', timeout: 60000, validateStatus: s => s < 500 });
+    const upstream = await axios.get(target.url, {
+      headers,
+      responseType: 'stream',
+      timeout: 60000,
+      validateStatus: s => s < 500
+    });
     res.status(upstream.status);
-    for (const h of ['content-type','content-length','content-range','accept-ranges','etag','last-modified']) if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
+    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+      if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
+    }
     const contentType = String(upstream.headers['content-type'] || '');
     if (contentType.includes('mpegurl') || /\.m3u8(?:$|\?)/i.test(target.url)) {
       let body = '';
@@ -867,7 +871,12 @@ app.get('/__media/:mediaKey', async (req, res) => {
       const proxify = (raw) => {
         const absolute = new URL(raw, base).toString();
         const key = crypto.randomBytes(18).toString('base64url');
-        mediaTargets.set(key, { url: absolute, headers: target.headers, serverUrl: target.serverUrl, expiresAt: Date.now() + 4 * 60 * 60 * 1000 });
+        mediaTargets.set(key, {
+          url: absolute,
+          headers: target.headers,
+          serverUrl: target.serverUrl,
+          expiresAt: Date.now() + 4 * 60 * 60 * 1000
+        });
         return `/__media/${key}`;
       };
       body = body.split(/\r?\n/).map(line => {
@@ -878,7 +887,10 @@ app.get('/__media/:mediaKey', async (req, res) => {
       return res.send(body);
     }
     upstream.data.pipe(res);
-  } catch (err) { console.error('[SiloBridge] Media proxy error:', err.message); if (!res.headersSent) res.status(502).send('Unable to retrieve media from Silo.'); }
+  } catch (err) {
+    console.error('[SiloBridge] Media proxy error:', err.message);
+    if (!res.headersSent) res.status(502).send('Unable to retrieve media from Silo.');
+  }
 });
 
 app.get(['/configure', '/:config/configure'], (_req, res) => {

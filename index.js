@@ -72,6 +72,8 @@ const CONFIGURE_HTML = [
   '    <select id="profileId" disabled><option value="">Find profiles first</option></select>',
   '    <label for="pin">Profile PIN (optional)</label>',
   '    <input id="pin" type="password" placeholder="Optional PIN" />',
+  '    <label for="addonName">Name to display in Stremio</label>',
+  '    <input id="addonName" type="text" placeholder="e.g. Main Silo" maxlength="50" />',
   '    <button id="connectBtn" onclick="connectSilo()">Generate Manifest URL</button>',
   '    <div id="errorBox" class="result error"></div>',
   '    <div id="successBox" class="result">',

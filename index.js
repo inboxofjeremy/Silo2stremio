@@ -599,6 +599,8 @@ console.log('[SiloBridge DEBUG] Playback installation ID retrieved');
   const response = await axios.post(`${session.serverUrl}${SILO_V2_ROUTES.playbackStartPath}`,
 playbackRequestBody(session.profileId, fileId, installationId),
   { headers: buildV2Headers(session), timeout: 30000 });
+  console.log('[SiloBridge DEBUG] Source audio codec:', version.codec_audio);
+console.log('[SiloBridge DEBUG] Source video codec:', version.codec_video);
   const decision = response.data || {};
   console.log('[SiloBridge DEBUG] Full playback decision:', JSON.stringify(decision, null, 2));
   if (decision.outcome !== 'playable' || !decision.session_id || !decision.playback_plan?.stream?.url) {

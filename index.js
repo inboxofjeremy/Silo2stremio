@@ -618,7 +618,12 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, sea
     ? `${title || 'Silo'}\nSE${String(season).padStart(2, '0')} - E${String(episode).padStart(2, '0')}`
     : `${title || item.title || 'Silo'}`;
 
-
+console.log('[SiloBridge DEBUG] Stream display:', {
+  title: title,
+  season: season,
+  episode: episode,
+  itemTitle: item.title
+});
   return {
     name: 'Silo',
     title: title || item.title || 'Silo',

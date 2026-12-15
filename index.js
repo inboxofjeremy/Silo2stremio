@@ -634,7 +634,7 @@ console.log('[SiloBridge DEBUG] Stream display:', {
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
   };
-
+}
 
 
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', seriesId = null) {

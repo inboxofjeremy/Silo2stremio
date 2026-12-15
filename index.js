@@ -611,12 +611,12 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
     version?.edition
   ].filter(Boolean);
 
-  return {
-    name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
-    title: `${title || item.title || 'Silo'}\n${parts.join(' · ') || 'Original file'}`,
-    url: `${addonBaseUrl}/__media/${mediaKey}`,
-    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
-  };
+ return {
+  name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
+  title: `${title || item.title || 'Silo'} · ${parts.join(' · ') || 'Original file'}`,
+  url: `${addonBaseUrl}/__media/${mediaKey}`,
+  behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
+};
 }
 
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '') {

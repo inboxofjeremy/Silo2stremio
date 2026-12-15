@@ -576,7 +576,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
 }
 
 
-async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
+async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, season = null, episode = null) {
   const session = await getValidSession(cfg);
   const fileId = version?.media_file_id || version?.file_id;
   if (!fileId) return null;
@@ -612,20 +612,14 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl) {
     version?.edition
   ].filter(Boolean);
 
-  const isEpisode =
-    item?.season !== undefined &&
-    item?.episode !== undefined;
+  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
 
-  let displayTitle = title || item.title || 'Silo';
-
-  if (isEpisode) {
-    const season = String(item.season).padStart(2, '0');
-    const episode = String(item.episode).padStart(2, '0');
-    displayTitle += `\nSE${season} - E${episode}`;
-  }
+  const displayTitle = isEpisode
+    ? `${title || 'Silo'}\nSE${String(season).padStart(2, '0')} - E${String(episode).padStart(2, '0')}`
+    : `${title || item.title || 'Silo'}`;
 
   return {
-    name: version?.resolution ? `Silo ${version.resolution}` : 'Silo',
+    name: 'Silo',
     title: `${displayTitle}\n${parts.join(' · ') || 'Original file'}`,
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },

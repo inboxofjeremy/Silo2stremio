@@ -625,7 +625,6 @@ console.log('[SiloBridge DEBUG] Stream display:', {
   itemTitle: item.title
 });
   
-  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
 
   return {
     name: 'Silo',

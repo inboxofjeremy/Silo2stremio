@@ -627,10 +627,10 @@ console.log('[SiloBridge DEBUG] Stream display:', {
   
 
   return {
-    name: 'Silo',
     title: isEpisode
       ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
       : title || item.title || 'Silo',
+    name: cfg?.addonName || 'Silo',
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
   };

@@ -288,15 +288,38 @@ async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null
   };
 }
 
+
 async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   const parsed = parseStremioId(id);
   if (!parsed) return [];
+
   const itemType = type === 'movie' ? 'Movie' : 'Series';
-  const candidates = await resolveEquivalentIds(parsed, type === 'movie' ? 'movie' : 'series', cfg);
-  const imdb = candidates.find((candidate) => candidate.provider === 'imdb');
-  const lookupId = imdb?.id || (parsed.provider === 'imdb' ? parsed.id : `${parsed.provider}:${parsed.id}`);
-  const meta = await resolveCinemetaInfo(type === 'movie' ? 'movie' : 'series', lookupId, parsed.season, parsed.episode);
+
+  const candidates = await resolveEquivalentIds(
+    parsed,
+    type === 'movie' ? 'movie' : 'series',
+    cfg
+  );
+
+  const imdb = candidates.find(
+    candidate => candidate.provider === 'imdb'
+  );
+
+  const lookupId =
+    imdb?.id ||
+    (parsed.provider === 'imdb'
+      ? parsed.id
+      : `${parsed.provider}:${parsed.id}`);
+
+  const meta = await resolveCinemetaInfo(
+    type === 'movie' ? 'movie' : 'series',
+    lookupId,
+    parsed.season,
+    parsed.episode
+  );
+
   if (!meta?.name) return [];
+
   const search = await jellyfinGet(cfg, '/Items', {
     userId: cfg.userId,
     searchTerm: meta.name,
@@ -305,51 +328,118 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     fields: 'ProviderIds,MediaSources,MediaStreams',
     limit: 50,
   });
+
   const items = Array.isArray(search?.Items) ? search.Items : [];
-  const idMatches = items.filter((item) => jellyfinProviderMatch(item, candidates));
-  const exactTitle = items.filter((item) =>
-    normalizeTitle(item.Name) === normalizeTitle(meta.name) &&
-    (!meta.year || !item.ProductionYear || Number(item.ProductionYear) === Number(meta.year))
+
+  const idMatches = items.filter(item =>
+    jellyfinProviderMatch(item, candidates)
   );
+
+  const exactTitle = items.filter(item =>
+    normalizeTitle(item.Name) === normalizeTitle(meta.name) &&
+    (!meta.year ||
+      !item.ProductionYear ||
+      Number(item.ProductionYear) === Number(meta.year))
+  );
+
   const shows = idMatches.length ? idMatches : exactTitle;
+
   if (!shows.length) {
     console.log(`[Jellyfin] No ${itemType} match for ${meta.name} (${id})`);
     return [];
   }
+
   let playable = [];
+
   if (type === 'movie') {
     playable = shows;
   } else if (parsed.season !== null && parsed.episode !== null) {
     for (const show of shows) {
-      const episodeData = await jellyfinGet(cfg, `/Shows/${encodeURIComponent(show.Id)}/Episodes`, {
-        userId: cfg.userId,
-        season: parsed.season,
-        fields: 'ProviderIds,MediaSources,MediaStreams',
-      });
-      const episodes = Array.isArray(episodeData?.Items) ? episodeData.Items : [];
-      const matched = episodes.filter((ep) => Number(ep.ParentIndexNumber) === Number(parsed.season) && Number(ep.IndexNumber) === Number(parsed.episode));
+      const episodeData = await jellyfinGet(
+        cfg,
+        `/Shows/${encodeURIComponent(show.Id)}/Episodes`,
+        {
+          userId: cfg.userId,
+          season: parsed.season,
+          fields: 'ProviderIds,MediaSources,MediaStreams',
+        }
+      );
+
+      const episodes = Array.isArray(episodeData?.Items)
+        ? episodeData.Items
+        : [];
+
+      const matched = episodes.filter(ep =>
+        Number(ep.ParentIndexNumber) === Number(parsed.season) &&
+        Number(ep.IndexNumber) === Number(parsed.episode)
+      );
+
       playable.push(...matched);
     }
   }
+
   const streams = [];
+
   for (let item of playable) {
-    const existingVideoStream = (item.MediaSources || [])
-      .flatMap((source) => source.MediaStreams || [])
-      .find((stream) => stream.Type === 'Video' && (stream.Width || stream.Height));
-    if (!existingVideoStream) {
+    // Check whether each media source has its own video stream metadata.
+    const hasSourceVideoStreams = (item.MediaSources || []).some(source =>
+      (source.MediaStreams || []).some(stream =>
+        stream.Type === 'Video' &&
+        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+      )
+    );
+
+    // Item-level streams are only a safe fallback when there is
+    // no more than one media source.
+    const hasSingleSourceItemVideo =
+      (!item.MediaSources || item.MediaSources.length <= 1) &&
+      (item.MediaStreams || []).some(stream =>
+        stream.Type === 'Video' &&
+        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+      );
+
+    if (!hasSourceVideoStreams && !hasSingleSourceItemVideo) {
       try {
-        const details = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
-          userId: cfg.userId, fields: 'MediaSources,MediaStreams,ProviderIds',
-        });
+        const details = await jellyfinGet(
+          cfg,
+          `/Items/${encodeURIComponent(item.Id)}`,
+          {
+            userId: cfg.userId,
+            fields: 'MediaSources,MediaStreams,ProviderIds',
+          }
+        );
+
         item = { ...item, ...details };
       } catch (err) {
-        console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
+        console.warn(
+          '[Jellyfin] Could not load media details:',
+          item.Id,
+          err.message
+        );
       }
     }
-    const sources = Array.isArray(item.MediaSources) && item.MediaSources.length
-      ? item.MediaSources
-      : [null];
+
+    const sources =
+      Array.isArray(item.MediaSources) && item.MediaSources.length
+        ? item.MediaSources
+        : [null];
+
     for (const source of sources) {
+      const resolution = jellyfinResolution(item, source);
+
+      console.log('[Jellyfin] Media source resolution:', {
+        item: item.Name,
+        itemId: item.Id,
+        mediaSourceId: source?.Id || 'default',
+        resolution,
+        videoStreams: (source?.MediaStreams || [])
+          .filter(stream => stream.Type === 'Video')
+          .map(stream => ({
+            width: stream.Width,
+            height: stream.Height,
+          })),
+      });
+
       streams.push(
         await buildJellyfinStream(
           cfg,
@@ -363,7 +453,11 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       );
     }
   }
-  console.log(`[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`);
+
+  console.log(
+    `[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`
+  );
+
   return streams;
 }
 

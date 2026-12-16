@@ -214,17 +214,31 @@ async function jellyfinGet(cfg, path, params = {}) {
   return response.data;
 }
 
+
 function jellyfinResolution(item, source = null) {
-  const activeSource = source || item?.MediaSources?.[0] || {};
-  const video = (activeSource.MediaStreams || []).find((stream) => stream.Type === 'Video') || {};
+  const videoStreams = [
+    ...(source?.MediaStreams || []),
+    ...(item?.MediaStreams || []),
+    ...(item?.MediaSources || []).flatMap(
+      mediaSource => mediaSource.MediaStreams || []
+    ),
+  ];
+
+  const video = videoStreams.find(
+    stream => stream.Type === 'Video' && (stream.Width || stream.Height)
+  ) || {};
+
   const width = Number(video.Width || 0);
   const height = Number(video.Height || 0);
+
   if (height >= 2000 || width >= 3500) return '4K';
   if (height >= 1000 || width >= 1900) return '1080p';
   if (height >= 700 || width >= 1200) return '720p';
   if (height > 0) return `${height}p`;
+
   return 'Unknown resolution';
 }
+
 
 async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null, source = null) {
   const mediaKey = crypto.randomBytes(18).toString('base64url');

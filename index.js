@@ -562,6 +562,15 @@ function normalizeEpisodeDate(value) {
   return parsed.toISOString().slice(0, 10);
 }
 
+// Return the absolute calendar-day difference between two normalized dates.
+function episodeDateDistanceDays(firstDate, secondDate) {
+  if (!firstDate || !secondDate) return null;
+  const first = Date.parse(`${firstDate}T00:00:00Z`);
+  const second = Date.parse(`${secondDate}T00:00:00Z`);
+  if (!Number.isFinite(first) || !Number.isFinite(second)) return null;
+  return Math.round(Math.abs(first - second) / 86400000);
+}
+
 function getSiloEpisodeDate(ep) {
   const candidates = [
     ep?.air_date, ep?.airdate, ep?.released, ep?.release_date,
@@ -645,21 +654,33 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     const requestedDate = normalizeEpisodeDate(meta?.epReleased);
 
     if (requestedTitle && requestedDate) {
+      // Require an exact normalized title. Accept an air date within one
+      // calendar day to handle timezone/provider date-boundary differences.
+      // Still refuse to choose if more than one episode qualifies.
       const fallbackMatches = seasonResults.filter((ep) => {
         const siloTitle = normalizeTitle(getSiloEpisodeTitle(ep));
         const siloDate = getSiloEpisodeDate(ep);
-        return siloTitle === requestedTitle && siloDate === requestedDate;
+        const dateDistance = episodeDateDistanceDays(siloDate, requestedDate);
+        return siloTitle === requestedTitle && dateDistance !== null && dateDistance <= 1;
       });
 
       if (fallbackMatches.length === 1) {
         matched = fallbackMatches;
-        console.log('[SiloBridge DEBUG] Episode match method: exact normalized title + air date');
+        const matchedDate = getSiloEpisodeDate(fallbackMatches[0]);
+        const dateDistance = episodeDateDistanceDays(matchedDate, requestedDate);
+        console.log(
+          dateDistance === 0
+            ? '[SiloBridge DEBUG] Episode match method: exact normalized title + exact air date'
+            : '[SiloBridge DEBUG] Episode match method: exact normalized title + air date within one day',
+          { requestedDate, matchedDate, dateDifferenceDays: dateDistance }
+        );
       } else if (fallbackMatches.length > 1) {
         console.warn(
           '[SiloBridge DEBUG] Title/date fallback was ambiguous; refusing to choose:',
           fallbackMatches.length,
           requestedTitle,
-          requestedDate
+          requestedDate,
+          fallbackMatches.map((ep) => ({ title: getSiloEpisodeTitle(ep), airDate: getSiloEpisodeDate(ep) }))
         );
       } else {
         console.log(

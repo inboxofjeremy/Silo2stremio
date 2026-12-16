@@ -216,48 +216,72 @@ async function jellyfinGet(cfg, path, params = {}) {
 
 
 function jellyfinResolution(item, source = null) {
-  const sources = Array.isArray(item?.MediaSources)
+  function resolutionFromStreams(streams) {
+    if (!Array.isArray(streams)) return null;
+
+    const video = streams.find(stream =>
+      stream.Type === 'Video' &&
+      (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+    );
+
+    if (!video) return null;
+
+    const width = Number(video.Width) || 0;
+    const height = Number(video.Height) || 0;
+
+    if (height >= 2000 || width >= 3500) return '4K';
+    if (height >= 1000 || width >= 1900) return '1080p';
+    if (height >= 700 || width >= 1200) return '720p';
+    if (height > 0) return `${height}p`;
+
+    return null;
+  }
+
+  function resolutionFromName(name) {
+    if (!name) return null;
+
+    const match = String(name).match(
+      /(?:^|[\s•])((?:2160|1440|1080|720|576|540|480|360|240)p|4k)(?=[\s•]|$)/i
+    );
+
+    if (!match) return null;
+
+    const value = match[1].toLowerCase();
+
+    return value === '4k' ? '4K' : value;
+  }
+
+  // 1. Use the actual dimensions for this specific media source.
+  const sourceResolution = resolutionFromStreams(
+    source?.MediaStreams
+  );
+
+  if (sourceResolution) return sourceResolution;
+
+  // 2. Use the resolution included in this source's name.
+  const sourceNameResolution = resolutionFromName(source?.Name);
+
+  if (sourceNameResolution) return sourceNameResolution;
+
+  // 3. Only use item-level metadata when it cannot mix
+  //    information from multiple media sources.
+  const mediaSources = Array.isArray(item?.MediaSources)
     ? item.MediaSources
     : [];
 
-  // Always prefer the video stream belonging to this exact media source.
-  let video = (source?.MediaStreams || []).find(
-    stream =>
-      stream.Type === 'Video' &&
-      (Number(stream.Width) > 0 || Number(stream.Height) > 0)
-  );
-
-  // Item-level streams are safe as a fallback when there is only
-  // one media source, or when no media source was supplied.
-  if (!video && (!source || sources.length <= 1)) {
-    video = (item?.MediaStreams || []).find(
-      stream =>
-        stream.Type === 'Video' &&
-        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+  if (!source && mediaSources.length <= 1) {
+    const itemResolution = resolutionFromStreams(
+      item?.MediaStreams
     );
+
+    if (itemResolution) return itemResolution;
   }
 
-  // Also support the single-source case if the source argument is absent.
-  if (!video && sources.length === 1) {
-    video = (sources[0]?.MediaStreams || []).find(
-      stream =>
-        stream.Type === 'Video' &&
-        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
-    );
-  }
-
-  if (!video) return 'Unknown resolution';
-
-  const width = Number(video.Width || 0);
-  const height = Number(video.Height || 0);
-
-  if (height >= 2000 || width >= 3500) return '4K';
-  if (height >= 1000 || width >= 1900) return '1080p';
-  if (height >= 700 || width >= 1200) return '720p';
-  if (height > 0) return `${height}p`;
-
+  // 4. No reliable resolution information was provided.
   return 'Unknown resolution';
 }
+
+
 
 
 async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null, source = null) {

@@ -427,17 +427,42 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     for (const source of sources) {
       const resolution = jellyfinResolution(item, source);
 
-      console.log('[Jellyfin] Media source resolution:', {
-        item: item.Name,
-        itemId: item.Id,
-        mediaSourceId: source?.Id || 'default',
-        resolution,
-        videoStreams: (source?.MediaStreams || [])
-          .filter(stream => stream.Type === 'Video')
-          .map(stream => ({
-            width: stream.Width,
-            height: stream.Height,
-          })),
+      console.log('[Jellyfin] Media source diagnostic:', {
+  item: item.Name,
+  itemId: item.Id,
+
+  itemLevelVideoStreams: (item.MediaStreams || [])
+    .filter(stream => stream.Type === 'Video')
+    .map(stream => ({
+      width: stream.Width,
+      height: stream.Height,
+      displayTitle: stream.DisplayTitle,
+      videoRange: stream.VideoRange,
+      videoCodec: stream.Codec,
+      bitrate: stream.BitRate,
+      keys: Object.keys(stream),
+    })),
+
+  mediaSource: source ? {
+    id: source.Id,
+    name: source.Name,
+    container: source.Container,
+    size: source.Size,
+    videoStreams: (source.MediaStreams || [])
+      .filter(stream => stream.Type === 'Video')
+      .map(stream => ({
+        width: stream.Width,
+        height: stream.Height,
+        displayTitle: stream.DisplayTitle,
+        videoRange: stream.VideoRange,
+        videoCodec: stream.Codec,
+        bitrate: stream.BitRate,
+        keys: Object.keys(stream),
+      })),
+    mediaStreamCount: source.MediaStreams?.length || 0,
+    keys: Object.keys(source),
+  } : null,
+});
       });
 
       streams.push(

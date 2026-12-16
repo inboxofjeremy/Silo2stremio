@@ -230,11 +230,16 @@ async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null
   mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
   const resolution = jellyfinResolution(item);
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
+  const displayLines = [
+    resolution,
+    isEpisode
+      ? `${item.SeriesName || title || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
+      : (title || item.Name || 'Jellyfin'),
+    cfg.addonName || 'Jellyfin',
+  ].filter(Boolean);
   return {
     name: '\u200B',
-    title: isEpisode
-      ? `${title || item.SeriesName || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`
-      : `${title || item.Name || 'Jellyfin'}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`,
+    title: displayLines.join('\n'),
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'jellyfin-original' },
   };
@@ -826,10 +831,7 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, sea
   ].filter(Boolean);
 
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
-
-  const displayTitle = isEpisode
-    ? `${title || 'Silo'}\nSE${String(season).padStart(2, '0')} - E${String(episode).padStart(2, '0')}`
-    : `${title || item.title || 'Silo'}`;
+  const resolution = version?.resolution;
 
 console.log('[SiloBridge DEBUG] Stream display:', {
   title: title,
@@ -837,11 +839,16 @@ console.log('[SiloBridge DEBUG] Stream display:', {
   episode: episode,
   itemTitle: item.title
 });
+  const displayLines = [
+    resolution,
+    isEpisode
+      ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
+      : (title || item.title || 'Silo'),
+    cfg?.addonName || 'Silo',
+  ].filter(Boolean);
   return {
-name: '\u200B',
-  title: isEpisode
-    ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
-    : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
+    name: '\u200B',
+    title: displayLines.join('\n'),
   url: `${addonBaseUrl}/__media/${mediaKey}`,
   behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
 };

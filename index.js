@@ -221,7 +221,9 @@ function jellyfinResolution(item) {
   if (height >= 1000 || width >= 1900) return '1080p';
   if (height >= 700 || width >= 1200) return '720p';
   if (height > 0) return `${height}p`;
-  return source.Name || 'Jellyfin';
+  // Never use the media source name here: Jellyfin often sets it to the
+  // episode title, which incorrectly appears in the resolution position.
+  return 'Unknown resolution';
 }
 
 async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null) {
@@ -233,7 +235,7 @@ async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null
   const displayLines = [
     resolution,
     isEpisode
-      ? `${title || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
+      ? `${item.SeriesName || title || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
       : (title || item.Name || 'Jellyfin'),
     cfg.addonName || 'Jellyfin',
   ].filter(Boolean);
@@ -290,11 +292,15 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   }
   const streams = [];
   for (let item of playable) {
-    if (!Array.isArray(item.MediaSources) || !item.MediaSources.length) {
+    const existingVideoStream = (item.MediaSources || [])
+      .flatMap((source) => source.MediaStreams || [])
+      .find((stream) => stream.Type === 'Video' && (stream.Width || stream.Height));
+    if (!existingVideoStream) {
       try {
-        item = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
+        const details = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
           userId: cfg.userId, fields: 'MediaSources,MediaStreams,ProviderIds',
         });
+        item = { ...item, ...details };
       } catch (err) {
         console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
       }

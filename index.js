@@ -666,6 +666,36 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
           '[SiloBridge DEBUG] No exact ID or unique title/date match; returning no episode.',
           { requestedTitle, requestedDate, idLookupAvailable: Boolean(requestedIds) }
         );
+
+        // Temporary diagnostics: show the episode metadata Silo actually returned,
+        // so title/date field differences can be identified without loosening matching.
+        console.log(
+          '[SiloBridge DEBUG] Silo episode metadata for title/date diagnosis:',
+          seasonResults.slice(0, 100).map((ep) => ({
+            content_id: ep?.content_id || ep?.id || null,
+            title: getSiloEpisodeTitle(ep),
+            normalizedTitle: normalizeTitle(getSiloEpisodeTitle(ep)),
+            extractedAirDate: getSiloEpisodeDate(ep),
+            rawTitleFields: {
+              title: ep?.title ?? null,
+              name: ep?.name ?? null,
+              episode_title: ep?.episode_title ?? null,
+              metadataTitle: ep?.metadata?.title ?? null,
+              metadataName: ep?.metadata?.name ?? null,
+            },
+            rawDateFields: {
+              air_date: ep?.air_date ?? null,
+              airdate: ep?.airdate ?? null,
+              released: ep?.released ?? null,
+              release_date: ep?.release_date ?? null,
+              original_air_date: ep?.original_air_date ?? null,
+              first_aired: ep?.first_aired ?? null,
+              published_at: ep?.published_at ?? null,
+              date: ep?.date ?? null,
+              metadata: ep?.metadata ?? null,
+            },
+          }))
+        );
       }
     } else {
       console.log(

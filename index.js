@@ -463,7 +463,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     keys: Object.keys(source),
   } : null,
 });
-      });
+   
 
       streams.push(
         await buildJellyfinStream(

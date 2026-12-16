@@ -216,17 +216,37 @@ async function jellyfinGet(cfg, path, params = {}) {
 
 
 function jellyfinResolution(item, source = null) {
-  const videoStreams = [
-    ...(source?.MediaStreams || []),
-    ...(item?.MediaStreams || []),
-    ...(item?.MediaSources || []).flatMap(
-      mediaSource => mediaSource.MediaStreams || []
-    ),
-  ];
+  const sources = Array.isArray(item?.MediaSources)
+    ? item.MediaSources
+    : [];
 
-  const video = videoStreams.find(
-    stream => stream.Type === 'Video' && (stream.Width || stream.Height)
-  ) || {};
+  // Always prefer the video stream belonging to this exact media source.
+  let video = (source?.MediaStreams || []).find(
+    stream =>
+      stream.Type === 'Video' &&
+      (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+  );
+
+  // Item-level streams are safe as a fallback when there is only
+  // one media source, or when no media source was supplied.
+  if (!video && (!source || sources.length <= 1)) {
+    video = (item?.MediaStreams || []).find(
+      stream =>
+        stream.Type === 'Video' &&
+        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+    );
+  }
+
+  // Also support the single-source case if the source argument is absent.
+  if (!video && sources.length === 1) {
+    video = (sources[0]?.MediaStreams || []).find(
+      stream =>
+        stream.Type === 'Video' &&
+        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
+    );
+  }
+
+  if (!video) return 'Unknown resolution';
 
   const width = Number(video.Width || 0);
   const height = Number(video.Height || 0);

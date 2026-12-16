@@ -233,7 +233,7 @@ async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null
   const displayLines = [
     resolution,
     isEpisode
-      ? `${item.SeriesName || title || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
+      ? `${title || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
       : (title || item.Name || 'Jellyfin'),
     cfg.addonName || 'Jellyfin',
   ].filter(Boolean);

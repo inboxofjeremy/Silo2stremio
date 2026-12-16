@@ -719,7 +719,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
     client_capabilities: {
       video_evidence: 'declared',
       audio_evidence: 'declared',
-      codecs_video: ['aac', 'ac3', 'eac3'],
+      codecs_video: ['h264', 'hevc'],
       codecs_video_hardware: [],
       codecs_audio: ['aac', 'ac3', 'eac3'],
       containers: ['mp4', 'mkv'],

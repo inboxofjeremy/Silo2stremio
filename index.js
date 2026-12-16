@@ -1230,10 +1230,3 @@ app.get(['/configure', '/:config/configure'], (_req, res) => {
 app.listen(PORT, () => {
   console.log(`Silo /api/v2 Stremio Bridge running on port ${PORT}`);
 });
-```[cite: 1]
-
-<ElicitationsGroup message="If you deploy this and want to check anything next:">
-  <Elicitation label="Deploy succeeds?" query="The deploy started cleanly. What should I check in the logs for Jellyfin multi-resolution streams?"/>
-  <Elicitation label="Still hitting line 1234?" query="Render still shows Unexpected end of input at line 1234 even after replacing index.js. What else could cause that?"/>
-  <Elicitation label="Fix Silo season log" query="In Silo logs, season showed 21755 instead of 25. Can you fix that display parsing too?"/>
-</ElicitationsGroup>

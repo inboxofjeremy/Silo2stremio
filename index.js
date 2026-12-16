@@ -29,135 +29,24 @@ const inflightLookups = new Map();
 
 const STREAM_CACHE_TTL_MS = 60 * 1000;
 
-const CONFIGURE_HTML = [
-  '<!DOCTYPE html>',
-  '<html lang="en">',
-  '<head>',
-  '  <meta charset="UTF-8" />',
-  '  <meta name="viewport" content="width=device-width, initial-scale=1.0" />',
-  '  <title>Silo Native (/api/v2) - Stremio Bridge</title>',
-  '  <style>',
-  '    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f1117; color: #e5e7eb; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 16px; }',
-  '    .card { background: #181b23; border: 1px solid #2a2f3d; border-radius: 12px; padding: 28px; width: 100%; max-width: 460px; box-shadow: 0 12px 32px rgba(0,0,0,0.4); }',
-  '    h1 { font-size: 1.35rem; margin: 0 0 6px; color: #fff; }',
-  '    p.sub { font-size: 0.9rem; color: #9ca3af; margin: 0 0 20px; }',
-  '    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: #d1d5db; }',
-  '    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #374151; background: #0f1117; color: #fff; font-size: 0.95rem; margin-bottom: 14px; }',
-  '    input:focus, select:focus { outline: none; border-color: #6366f1; }',
-  '    select { width:100%; box-sizing:border-box; padding:10px 12px; border-radius:8px; border:1px solid #374151; background:#0f1117; color:#fff; font-size:.95rem; margin-bottom:14px; }',
-  '    .hint { font-size: 0.78rem; color: #9ca3af; margin: -10px 0 14px; }',
-  '    button { width: 100%; padding: 11px; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; background: #6366f1; color: #fff; transition: background 0.15s; }',
-  '    button:hover { background: #4f46e5; }',
-  '    button:disabled { opacity: 0.6; cursor: not-allowed; }',
-  '    .result { margin-top: 18px; padding: 14px; border-radius: 8px; background: #0f1117; border: 1px solid #2a2f3d; display: none; }',
-  '    .result.error { border-color: #ef4444; color: #fca5a5; }',
-  '    .manifest-box { word-break: break-all; font-family: monospace; font-size: 0.82rem; color: #a5b4fc; background: #141720; padding: 10px; border-radius: 6px; margin: 10px 0; }',
-  '    .btn-row { display: flex; gap: 8px; margin-top: 10px; }',
-  '    .btn-secondary { background: #262b38; }',
-  '    .btn-secondary:hover { background: #323848; }',
-  '  </style>',
-  '</head>',
-  '<body>',
-  '  <div class="card">',
-  '    <h1>Silo /api/v2 Bridge</h1>',
-  '    <p class="sub">Connect your Silo Server via native /api/v2 username &amp; password.</p>',
-  '    <label for="serverUrl">Silo Server Base URL</label>',
-  '    <input id="serverUrl" type="url" placeholder="https://silo.nimrod.to" required />',
-  '    <div class="hint">Base URL hosting /api/v2 (no trailing slash).</div>',
-  '    <label for="username">Username</label>',
-  '    <input id="username" type="text" placeholder="Username" required />',
-  '    <label for="password">Password</label>',
-  '    <input id="password" type="password" />',
-  '    <button type="button" id="loadProfilesBtn" class="btn-secondary" onclick="loadProfiles()">Find my Silo profiles</button>',
-  '    <label for="profileId" style="margin-top:14px">Choose Profile</label>',
-  '    <select id="profileId" disabled><option value="">Find profiles first</option></select>',
-  '    <label for="pin">Profile PIN (optional)</label>',
-  '    <input id="pin" type="password" placeholder="Optional PIN" />',
-  '    <label for="addonName">Name to display in Stremio</label>',
-  '    <input id="addonName" type="text" placeholder="e.g. Main Silo" maxlength="50" />',
-  '    <button id="connectBtn" onclick="connectSilo()">Generate Manifest URL</button>',
-  '    <div id="errorBox" class="result error"></div>',
-  '    <div id="successBox" class="result">',
-  '      <div style="font-size:0.85rem;font-weight:600;color:#34d399;">Connected! Copy this Manifest URL into Stremio or AIOStreams:</div>',
-  '      <div id="manifestUrl" class="manifest-box"></div>',
-  '      <div class="btn-row">',
-  '        <button type="button" class="btn-secondary" onclick="copyManifest()">Copy Manifest URL</button>',
-  '        <button type="button" onclick="installStremio()">Install in Stremio</button>',
-  '      </div>',
-  '    </div>',
-  '  </div>',
-  '  <script>',
-  '    let generatedUrl = "";',
-  '    async function loadProfiles() {',
-  '      const btn = document.getElementById("loadProfilesBtn");',
-  '      const errorBox = document.getElementById("errorBox");',
-  '      const serverUrl = document.getElementById("serverUrl").value.trim();',
-  '      const username = document.getElementById("username").value.trim();',
-  '      const password = document.getElementById("password").value;',
-  '      errorBox.style.display = "none";',
-  '      if (!serverUrl || !username || !password) { errorBox.textContent = "Enter your Silo server URL, username, and password first."; errorBox.style.display = "block"; return; }',
-  '      btn.disabled = true; btn.textContent = "Finding profiles...";',
-  '      try {',
-  '        const res = await fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ serverUrl, username, password }) });',
-  '        const data = await res.json(); if (!res.ok) throw new Error(data.error || "Could not load profiles");',
-  '        const select = document.getElementById("profileId"); select.innerHTML = "";',
-  '        for (const profile of data.profiles || []) { const option = document.createElement("option"); option.value = profile.id; option.textContent = profile.name + (profile.is_primary ? " (Primary)" : "") + (profile.has_pin ? " — PIN required" : ""); select.appendChild(option); }',
-  '        if (!select.options.length) throw new Error("Silo returned no profiles for this account.");',
-  '        select.disabled = false; const primary = (data.profiles || []).find(p => p.is_primary); if (primary) select.value = primary.id;',
-  '      } catch (err) { errorBox.textContent = err.message; errorBox.style.display = "block"; }',
-  '      finally { btn.disabled = false; btn.textContent = "Find my Silo profiles"; }',
-  '    }',
-  '    async function connectSilo() {',
-  '      const btn = document.getElementById("connectBtn");',
-  '      const errorBox = document.getElementById("errorBox");',
-  '      const successBox = document.getElementById("successBox");',
-  '      errorBox.style.display = "none";',
-  '      successBox.style.display = "none";',
-  '      const serverUrl = document.getElementById("serverUrl").value.trim();',
-  '      const username = document.getElementById("username").value.trim();',
-  '      const password = document.getElementById("password").value;',
-  '      const profileId = document.getElementById("profileId").value.trim();',
-  '      const pin = document.getElementById("pin").value.trim();',
-  '      const addonName = document.getElementById("addonName").value.trim();',
-  '      if (!serverUrl || !username || !profileId) {',
-  '        errorBox.textContent = "Enter your server URL and username, then click Find my Silo profiles and choose one.";',
-  '        errorBox.style.display = "block";',
-  '        return;',
-  '      }',
-  '      btn.disabled = true;',
-  '      btn.textContent = "Authenticating with /api/v2...";',
-  '      try {',
-  '        const res = await fetch("/api/auth", {',
-  '          method: "POST",',
-  '          headers: { "Content-Type": "application/json" },',
-  '          body: JSON.stringify({ serverUrl, username, password, profileId, pin, addonName })',
-  '        });',
-  '        const data = await res.json();',
-  '        if (!res.ok) throw new Error(data.error || "Login failed");',
-  '        generatedUrl = window.location.origin + "/" + data.configToken + "/manifest.json";',
-  '        document.getElementById("manifestUrl").textContent = generatedUrl;',
-  '        successBox.style.display = "block";',
-  '      } catch (err) {',
-  '        errorBox.textContent = err.message;',
-  '        errorBox.style.display = "block";',
-  '      } finally {',
-  '        btn.disabled = false;',
-  '        btn.textContent = "Generate Manifest URL";',
-  '      }',
-  '    }',
-  '    function copyManifest() {',
-  '      if (!generatedUrl) return;',
-  '      navigator.clipboard.writeText(generatedUrl);',
-  '      alert("Manifest URL copied!");',
-  '    }',
-  '    function installStremio() {',
-  '      if (!generatedUrl) return;',
-  '      window.location.href = generatedUrl.replace("https://", "stremio://").replace("http://", "stremio://");',
-  '    }',
-  '  </script>',
-  '</body>',
-  '</html>',
-].join('\n');
+const CONFIGURE_HTML = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><title>Silo + Jellyfin Stremio Bridge</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0f1117;color:#e5e7eb;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:16px}.card{background:#181b23;border:1px solid #2a2f3d;border-radius:12px;padding:28px;width:100%;max-width:460px;box-shadow:0 12px 32px rgba(0,0,0,.4)}h1{font-size:1.35rem;margin:0 0 6px;color:#fff}p.sub{font-size:.9rem;color:#9ca3af;margin:0 0 20px}label{display:block;font-size:.85rem;font-weight:600;margin-bottom:6px;color:#d1d5db}input,select{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #374151;background:#0f1117;color:#fff;font-size:.95rem;margin-bottom:14px}button{width:100%;padding:11px;border:0;border-radius:8px;font-size:.95rem;font-weight:600;cursor:pointer;background:#6366f1;color:#fff}button:disabled{opacity:.6;cursor:not-allowed}.hint{font-size:.78rem;color:#9ca3af;margin:-10px 0 14px}.result{margin-top:18px;padding:14px;border-radius:8px;background:#0f1117;border:1px solid #2a2f3d;display:none}.error{border-color:#ef4444;color:#fca5a5}.manifest-box{word-break:break-all;font-family:monospace;font-size:.82rem;color:#a5b4fc;background:#141720;padding:10px;border-radius:6px;margin:10px 0}.btn-row{display:flex;gap:8px;margin-top:10px}.btn-secondary{background:#262b38}
+</style></head><body><div class="card"><h1>Silo + Jellyfin Bridge</h1><p class="sub">Create a separate Stremio addon connection for each server.</p>
+<label for="serverType">Server type</label><select id="serverType" onchange="switchType()"><option value="silo">Silo</option><option value="jellyfin">Jellyfin</option></select>
+<label for="serverUrl">Server URL</label><input id="serverUrl" type="url" placeholder="https://your-server.example.com" required/><div class="hint">Enter the server address without a trailing slash.</div>
+<label for="username">Username</label><input id="username" type="text" placeholder="Username" required/><label for="password">Password</label><input id="password" type="password"/>
+<div id="siloFields"><button type="button" id="loadProfilesBtn" class="btn-secondary" onclick="loadProfiles()">Find my Silo profiles</button><label for="profileId" style="margin-top:14px">Choose Profile</label><select id="profileId" disabled><option value="">Find profiles first</option></select><label for="pin">Profile PIN (optional)</label><input id="pin" type="password" placeholder="Optional PIN"/></div>
+<label for="addonName">Name to display in Stremio</label><input id="addonName" type="text" placeholder="e.g. Main Silo or Jellyfin" maxlength="50"/><button id="connectBtn" onclick="connectServer()">Generate Manifest URL</button>
+<div id="errorBox" class="result error"></div><div id="successBox" class="result"><div style="font-size:.85rem;font-weight:600;color:#34d399">Connected! Copy this Manifest URL into Stremio:</div><div id="manifestUrl" class="manifest-box"></div><div class="btn-row"><button type="button" class="btn-secondary" onclick="copyManifest()">Copy Manifest URL</button><button type="button" onclick="installStremio()">Install in Stremio</button></div></div>
+</div><script>
+let generatedUrl="";
+function switchType(){const jelly=document.getElementById('serverType').value==='jellyfin';document.getElementById('siloFields').style.display=jelly?'none':'block';document.getElementById('serverUrl').placeholder=jelly?'http://your-jellyfin-server:8096':'https://silo.nimrod.to';document.getElementById('addonName').placeholder=jelly?'e.g. Home Jellyfin':'e.g. Main Silo';}
+async function loadProfiles(){const btn=document.getElementById('loadProfilesBtn'),err=document.getElementById('errorBox');const serverUrl=document.getElementById('serverUrl').value.trim(),username=document.getElementById('username').value.trim(),password=document.getElementById('password').value;err.style.display='none';if(!serverUrl||!username||!password){err.textContent='Enter your Silo URL, username, and password first.';err.style.display='block';return;}btn.disabled=true;btn.textContent='Finding profiles...';try{const r=await fetch('/api/profiles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({serverUrl,username,password})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Could not load profiles');const sel=document.getElementById('profileId');sel.innerHTML='';for(const p of d.profiles||[]){const o=document.createElement('option');o.value=p.id;o.textContent=p.name+(p.is_primary?' (Primary)':'')+(p.has_pin?' — PIN required':'');sel.appendChild(o);}if(!sel.options.length)throw new Error('Silo returned no profiles.');sel.disabled=false;const primary=(d.profiles||[]).find(p=>p.is_primary);if(primary)sel.value=primary.id;}catch(e){err.textContent=e.message;err.style.display='block';}finally{btn.disabled=false;btn.textContent='Find my Silo profiles';}}
+async function connectServer(){const btn=document.getElementById('connectBtn'),err=document.getElementById('errorBox'),success=document.getElementById('successBox');err.style.display='none';success.style.display='none';const serverType=document.getElementById('serverType').value,serverUrl=document.getElementById('serverUrl').value.trim(),username=document.getElementById('username').value.trim(),password=document.getElementById('password').value,addonName=document.getElementById('addonName').value.trim();const payload={serverUrl,username,password,addonName};let endpoint='/api/auth';if(serverType==='silo'){payload.profileId=document.getElementById('profileId').value.trim();payload.pin=document.getElementById('pin').value.trim();if(!serverUrl||!username||!payload.profileId){err.textContent='Enter your Silo URL and username, then find and choose a profile.';err.style.display='block';return;}}else{endpoint='/api/jellyfin/auth';if(!serverUrl||!username||!password){err.textContent='Enter your Jellyfin URL, username, and password.';err.style.display='block';return;}}btn.disabled=true;btn.textContent='Testing server connection...';try{const r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw new Error(d.error||'Connection failed');generatedUrl=window.location.origin+'/'+d.configToken+'/manifest.json';document.getElementById('manifestUrl').textContent=generatedUrl;success.style.display='block';}catch(e){err.textContent=e.message;err.style.display='block';}finally{btn.disabled=false;btn.textContent='Generate Manifest URL';}}
+function copyManifest(){if(generatedUrl){navigator.clipboard.writeText(generatedUrl);alert('Manifest URL copied!');}}function installStremio(){if(generatedUrl)window.location.href=generatedUrl.replace('https://','stremio://').replace('http://','stremio://');}switchType();
+</script></body></html>`;
 
 function configKey() {
   const secret = process.env.CONFIG_SECRET;
@@ -258,7 +147,7 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
   try {
     const res = await axios.get(`${session.serverUrl}${path}`, {
       params,
-            headers: buildV2Headers(session),
+      headers: buildV2Headers(session),
       timeout: 15000,
     });
     return { data: res.data, session };
@@ -282,6 +171,133 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
     );
     throw err;
   }
+}
+async function authenticateJellyfin(cfg) {
+  const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
+  const response = await axios.post(`${baseUrl}/Users/AuthenticateByName`, {
+    Username: cfg.username,
+    Pw: cfg.password,
+  }, {
+    headers: {
+      'X-Emby-Authorization': 'MediaBrowser Client="SiloBridge", Device="Stremio", DeviceId="silo-stremio-bridge", Version="1.0.0"',
+      'Content-Type': 'application/json',
+    },
+    timeout: 20000,
+  });
+  const accessToken = response.data?.AccessToken;
+  const userId = response.data?.User?.Id;
+  if (!accessToken || !userId) throw new Error('Jellyfin did not return an access token and user ID.');
+  return { serverUrl: baseUrl, accessToken, userId };
+}
+
+function jellyfinHeaders(cfg) {
+  return { 'X-Emby-Token': cfg.accessToken };
+}
+
+function jellyfinProviderMatch(item, candidates) {
+  const ids = item?.ProviderIds || {};
+  return (candidates || []).some((candidate) => {
+    const key = candidate.provider === 'imdb' ? 'Imdb' : candidate.provider === 'tmdb' ? 'Tmdb' : candidate.provider === 'tvdb' ? 'Tvdb' : null;
+    if (!key || !ids[key]) return false;
+    return String(ids[key]).replace(/^tt/i, '') === String(candidate.id).replace(/^tt/i, '');
+  });
+}
+
+async function jellyfinGet(cfg, path, params = {}) {
+  const response = await axios.get(`${cfg.serverUrl}${path}`, {
+    params: { ...params, api_key: cfg.accessToken },
+    headers: jellyfinHeaders(cfg),
+    timeout: 20000,
+  });
+  return response.data;
+}
+
+function jellyfinResolution(item) {
+  const source = item?.MediaSources?.[0] || {};
+  const video = (source.MediaStreams || []).find((stream) => stream.Type === 'Video') || {};
+  const width = Number(video.Width || 0);
+  const height = Number(video.Height || 0);
+  if (height >= 2000 || width >= 3500) return '4K';
+  if (height >= 1000 || width >= 1900) return '1080p';
+  if (height >= 700 || width >= 1200) return '720p';
+  if (height > 0) return `${height}p`;
+  return source.Name || 'Jellyfin';
+}
+
+async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null) {
+  const mediaKey = crypto.randomBytes(18).toString('base64url');
+  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?static=true&api_key=${encodeURIComponent(cfg.accessToken)}`;
+  mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
+  const resolution = jellyfinResolution(item);
+  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
+  return {
+    name: '\u200B',
+    title: isEpisode
+      ? `${title || item.SeriesName || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`
+      : `${title || item.Name || 'Jellyfin'}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`,
+    url: `${addonBaseUrl}/__media/${mediaKey}`,
+    behaviorHints: { notWebReady: false, bingeGroup: 'jellyfin-original' },
+  };
+}
+
+async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
+  const parsed = parseStremioId(id);
+  if (!parsed) return [];
+  const itemType = type === 'movie' ? 'Movie' : 'Series';
+  const candidates = await resolveEquivalentIds(parsed, type === 'movie' ? 'movie' : 'series', cfg);
+  const imdb = candidates.find((candidate) => candidate.provider === 'imdb');
+  const lookupId = imdb?.id || (parsed.provider === 'imdb' ? parsed.id : `${parsed.provider}:${parsed.id}`);
+  const meta = await resolveCinemetaInfo(type === 'movie' ? 'movie' : 'series', lookupId, parsed.season, parsed.episode);
+  if (!meta?.name) return [];
+  const search = await jellyfinGet(cfg, '/Items', {
+    userId: cfg.userId,
+    searchTerm: meta.name,
+    includeItemTypes: itemType,
+    recursive: true,
+    fields: 'ProviderIds,MediaSources,MediaStreams',
+    limit: 50,
+  });
+  const items = Array.isArray(search?.Items) ? search.Items : [];
+  const idMatches = items.filter((item) => jellyfinProviderMatch(item, candidates));
+  const exactTitle = items.filter((item) =>
+    normalizeTitle(item.Name) === normalizeTitle(meta.name) &&
+    (!meta.year || !item.ProductionYear || Number(item.ProductionYear) === Number(meta.year))
+  );
+  const shows = idMatches.length ? idMatches : exactTitle;
+  if (!shows.length) {
+    console.log(`[Jellyfin] No ${itemType} match for ${meta.name} (${id})`);
+    return [];
+  }
+  let playable = [];
+  if (type === 'movie') {
+    playable = shows;
+  } else if (parsed.season !== null && parsed.episode !== null) {
+    for (const show of shows) {
+      const episodeData = await jellyfinGet(cfg, `/Shows/${encodeURIComponent(show.Id)}/Episodes`, {
+        userId: cfg.userId,
+        season: parsed.season,
+        fields: 'ProviderIds,MediaSources,MediaStreams',
+      });
+      const episodes = Array.isArray(episodeData?.Items) ? episodeData.Items : [];
+      const matched = episodes.filter((ep) => Number(ep.ParentIndexNumber) === Number(parsed.season) && Number(ep.IndexNumber) === Number(parsed.episode));
+      playable.push(...matched);
+    }
+  }
+  const streams = [];
+  for (let item of playable) {
+    if (!Array.isArray(item.MediaSources) || !item.MediaSources.length) {
+      try {
+        item = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
+          userId: cfg.userId, fields: 'MediaSources,MediaStreams,ProviderIds',
+        });
+      } catch (err) {
+        console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
+      }
+    }
+    streams.push(await buildJellyfinStream(cfg, item, meta.name, addonBaseUrl, type === 'series' ? parsed.season : null, type === 'series' ? parsed.episode : null));
+  }
+  console.log(`[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`);
+  return streams;
 }
 
 function parseStremioId(rawId) {
@@ -357,7 +373,6 @@ async function resolveCinemetaInfo(type, baseId, season = null, episode = null) 
   }
   return null;
 }
-
 async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
   const imdbCand = candidates.find((c) => c.provider === 'imdb');
   const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
@@ -486,6 +501,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
 
   return { matches: [], candidates, session: activeSession, method: 'None' };
 }
+
 async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason, targetEpisode) {
   const tmdbSeries = (candidates || []).find((c) => c.provider === 'tmdb');
   const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
@@ -518,7 +534,7 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
 
     console.log('[SiloBridge DEBUG] Requested episode external IDs:', ids);
     return usable ? ids : null;
-      } catch (err) {
+  } catch (err) {
     console.error(
       '[SiloBridge] TMDB episode external-ID lookup failed:',
       err.response?.status || '',
@@ -527,7 +543,6 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
     return null;
   }
 }
-
 function episodeMatchesExternalIds(ep, ids) {
   if (!ep || !ids) return false;
   return Boolean(
@@ -704,7 +719,7 @@ function playbackRequestBody(profileId, fileId, installationId) {
     client_capabilities: {
       video_evidence: 'declared',
       audio_evidence: 'declared',
-      codecs_video: ['h264', 'hevc'],
+      codecs_video: ['aac', 'ac3', 'eac3'],
       codecs_video_hardware: [],
       codecs_audio: ['aac', 'ac3', 'eac3'],
       containers: ['mp4', 'mkv'],
@@ -720,8 +735,6 @@ function playbackRequestBody(profileId, fileId, installationId) {
     },
   };
 }
-
-
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, season = null, episode = null) {
   const session = await getValidSession(cfg);
   const fileId = version?.media_file_id || version?.file_id;
@@ -778,7 +791,7 @@ name: '\u200B',
   title: isEpisode
     ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
     : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
-      url: `${addonBaseUrl}/__media/${mediaKey}`,
+  url: `${addonBaseUrl}/__media/${mediaKey}`,
   behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
 };
 }
@@ -827,8 +840,8 @@ function getManifest(configured = false, cfg = null) {
   return {
     id: 'org.silo.stremio.bridge.v2',
     version: '2.0.0-alpha',
-    name: cfg?.addonName || 'Silo Server',
-    description: 'Native /api/v2 stream resolver for Silo Server',
+    name: cfg?.addonName || (cfg?.type === 'jellyfin' ? 'Jellyfin Server' : 'Silo Server'),
+    description: cfg?.type === 'jellyfin' ? 'Jellyfin Stremio stream resolver' : 'Native /api/v2 stream resolver for Silo Server',
     resources: ['stream'],
     types: ['movie', 'series'],
     idPrefixes: ['tt', 'tmdb:', 'tvdb:'],
@@ -869,7 +882,6 @@ app.post('/api/profiles', async (req, res) => {
     });
   }
 });
-
 app.post('/api/auth', async (req, res) => {
   const { serverUrl, username, password, profileId, pin, addonName } = req.body || {};
   if (!serverUrl || !username) {
@@ -899,7 +911,34 @@ app.post('/api/auth', async (req, res) => {
   }
 });
 
+app.post('/api/jellyfin/auth', async (req, res) => {
+  const { serverUrl, username, password, addonName } = req.body || {};
+  if (!serverUrl || !username || !password) {
+    return res.status(400).json({ error: 'Jellyfin server URL, username, and password are required.' });
+  }
+  try {
+    const normalizedUrl = String(serverUrl).replace(/\/+$/, '');
+    const session = await authenticateJellyfin({ serverUrl: normalizedUrl, username, password });
+    const tokenConfig = encodeConfig({
+      type: 'jellyfin',
+      serverUrl: normalizedUrl,
+      username,
+      password,
+      accessToken: session.accessToken,
+      userId: session.userId,
+      addonName: String(addonName || '').trim().slice(0, 50) || 'Jellyfin',
+    });
+    return res.json({ configToken: tokenConfig });
+  } catch (err) {
+    console.error('[Jellyfin] Authentication failed:', err.response?.status || '', err.response?.data || err.message);
+    return res.status(err.response?.status || 500).json({
+      error: err.response?.data?.Message || err.response?.data?.message || err.message,
+    });
+  }
+});
+
 async function computeStreams(cfg, type, id, addonBaseUrl) {
+  if (cfg?.type === 'jellyfin') return computeJellyfinStreams(cfg, type, id, addonBaseUrl);
   const parsed = parseStremioId(id);
   if (!parsed) return [];
 
@@ -976,12 +1015,10 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
 
   return streams;
 }
-
-
 app.get('/:config/stream/:type/:id.json', async (req, res) => {
   const { config, type, id } = req.params;
   const cfg = decodeConfig(config);
-  if (!cfg?.serverUrl || !cfg?.username) {
+  if (!cfg?.serverUrl || !cfg?.username || (cfg.type === 'jellyfin' && (!cfg.accessToken || !cfg.userId))) {
     return res.json({ streams: [] });
   }
 
@@ -1038,7 +1075,7 @@ async function refreshDirectDownloadTarget(target) {
       { file_id: target.fileId },
       { headers: buildV2Headers(session), timeout: 30000 }
     );
-        const link = response.data || {};
+    const link = response.data || {};
     if (!link.url || !link.expires_at) {
       throw new Error('Silo did not return a renewed direct-download link.');
     }
@@ -1055,7 +1092,6 @@ async function refreshDirectDownloadTarget(target) {
     target.refreshPromise = null;
   }
 }
-
 app.get('/__media/:mediaKey', async (req, res) => {
   const target = mediaTargets.get(req.params.mediaKey);
   if (!target) {

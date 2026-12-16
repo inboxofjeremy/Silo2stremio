@@ -214,9 +214,9 @@ async function jellyfinGet(cfg, path, params = {}) {
   return response.data;
 }
 
-function jellyfinResolution(item) {
-  const source = item?.MediaSources?.[0] || {};
-  const video = (source.MediaStreams || []).find((stream) => stream.Type === 'Video') || {};
+function jellyfinResolution(item, source = null) {
+  const activeSource = source || item?.MediaSources?.[0] || {};
+  const video = (activeSource.MediaStreams || []).find((stream) => stream.Type === 'Video') || {};
   const width = Number(video.Width || 0);
   const height = Number(video.Height || 0);
   if (height >= 2000 || width >= 3500) return '4K';
@@ -226,11 +226,18 @@ function jellyfinResolution(item) {
   return 'Unknown resolution';
 }
 
-async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null) {
+async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null, source = null) {
   const mediaKey = crypto.randomBytes(18).toString('base64url');
-  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?static=true&api_key=${encodeURIComponent(cfg.accessToken)}`;
+  const params = new URLSearchParams({
+    static: 'true',
+    api_key: cfg.accessToken,
+  });
+  if (source?.Id) {
+    params.set('mediaSourceId', String(source.Id));
+  }
+  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?${params.toString()}`;
   mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
-  const resolution = jellyfinResolution(item);
+  const resolution = jellyfinResolution(item, source);
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
   const displayLines = [
     resolution,
@@ -305,7 +312,22 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
         console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
       }
     }
-    streams.push(await buildJellyfinStream(cfg, item, meta.name, addonBaseUrl, type === 'series' ? parsed.season : null, type === 'series' ? parsed.episode : null));
+    const sources = Array.isArray(item.MediaSources) && item.MediaSources.length
+      ? item.MediaSources
+      : [null];
+    for (const source of sources) {
+      streams.push(
+        await buildJellyfinStream(
+          cfg,
+          item,
+          meta.name,
+          addonBaseUrl,
+          type === 'series' ? parsed.season : null,
+          type === 'series' ? parsed.episode : null,
+          source
+        )
+      );
+    }
   }
   console.log(`[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`);
   return streams;
@@ -1208,3 +1230,4 @@ app.get(['/configure', '/:config/configure'], (_req, res) => {
 app.listen(PORT, () => {
   console.log(`Silo /api/v2 Stremio Bridge running on port ${PORT}`);
 });
+```[cite: 1]

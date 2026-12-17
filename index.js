@@ -212,8 +212,8 @@ async function jellyfinGet(cfg, path, params = {}) {
   return response.data;
 }
 
-function jellyfinResolution(item) {
-  const source = item?.MediaSources?.[0] || {};
+function jellyfinResolution(mediaSource) {
+  const source = mediaSource || {};
   const video = (source.MediaStreams || []).find((stream) => stream.Type === 'Video') || {};
   const width = Number(video.Width || 0);
   const height = Number(video.Height || 0);
@@ -224,11 +224,21 @@ function jellyfinResolution(item) {
   return source.Name || 'Jellyfin';
 }
 
-async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null) {
+async function buildJellyfinStream(cfg, item, mediaSource, title, addonBaseUrl, season = null, episode = null) {
   const mediaKey = crypto.randomBytes(18).toString('base64url');
-  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?static=true&api_key=${encodeURIComponent(cfg.accessToken)}`;
+
+  const params = new URLSearchParams({
+    static: 'true',
+    api_key: cfg.accessToken,
+  });
+
+  if (mediaSource?.Id) {
+    params.set('MediaSourceId', mediaSource.Id);
+  }
+
+  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?${params.toString()}`;
   mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
-  const resolution = jellyfinResolution(item);
+  const resolution = jellyfinResolution(mediaSource);
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
   return {
     name: '\u200B',
@@ -284,18 +294,36 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     }
   }
   const streams = [];
+
   for (let item of playable) {
     if (!Array.isArray(item.MediaSources) || !item.MediaSources.length) {
       try {
         item = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
-          userId: cfg.userId, fields: 'MediaSources,MediaStreams,ProviderIds',
+          userId: cfg.userId,
+          fields: 'MediaSources,MediaStreams,ProviderIds',
         });
       } catch (err) {
         console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
       }
     }
-    streams.push(await buildJellyfinStream(cfg, item, meta.name, addonBaseUrl, type === 'series' ? parsed.season : null, type === 'series' ? parsed.episode : null));
+
+    const mediaSources = Array.isArray(item.MediaSources) && item.MediaSources.length
+      ? item.MediaSources
+      : [null];
+
+    for (const mediaSource of mediaSources) {
+      streams.push(await buildJellyfinStream(
+        cfg,
+        item,
+        mediaSource,
+        meta.name,
+        addonBaseUrl,
+        type === 'series' ? parsed.season : null,
+        type === 'series' ? parsed.episode : null
+      ));
+    }
   }
+
   console.log(`[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`);
   return streams;
 }

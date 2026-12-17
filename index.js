@@ -305,7 +305,24 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   const streams = [];
 
   for (let item of playable) {
-    if (!Array.isArray(item.MediaSources) || !item.MediaSources.length) {
+    // PlaybackInfo returns the actual playable media versions, including
+    // each version's own MediaStreams and video dimensions.
+    let mediaSources = [];
+    try {
+      const playbackInfo = await jellyfinGet(
+        cfg,
+        `/Items/${encodeURIComponent(item.Id)}/PlaybackInfo`,
+        { userId: cfg.userId }
+      );
+      if (Array.isArray(playbackInfo?.MediaSources) && playbackInfo.MediaSources.length) {
+        mediaSources = playbackInfo.MediaSources;
+      }
+    } catch (err) {
+      console.warn('[Jellyfin] Could not load playback media sources:', item.Id, err.message);
+    }
+
+    // Keep the previous item metadata as a fallback if PlaybackInfo is unavailable.
+    if (!mediaSources.length && (!Array.isArray(item.MediaSources) || !item.MediaSources.length)) {
       try {
         item = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
           userId: cfg.userId,
@@ -316,9 +333,11 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       }
     }
 
-    const mediaSources = Array.isArray(item.MediaSources) && item.MediaSources.length
-      ? item.MediaSources
-      : [null];
+    if (!mediaSources.length) {
+      mediaSources = Array.isArray(item.MediaSources) && item.MediaSources.length
+        ? item.MediaSources
+        : [null];
+    }
 
     for (const mediaSource of mediaSources) {
       streams.push(await buildJellyfinStream(

@@ -342,36 +342,6 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
         : [null];
     }
 
-    // Temporary diagnostics: report only safe per-version metadata.
-    // Do not log API keys, access tokens, or full media paths.
-    console.log('[Jellyfin] Media source diagnostics:', JSON.stringify({
-      itemId: item.Id,
-      itemName: item.Name,
-      sourceCount: mediaSources.length,
-      sources: mediaSources.map((source, index) => {
-        const mediaStreams = Array.isArray(source?.MediaStreams) ? source.MediaStreams : [];
-        const videoStreams = mediaStreams
-          .filter((stream) => String(stream?.Type || '').toLowerCase() === 'video')
-          .map((stream) => ({
-            codec: stream.Codec || null,
-            width: stream.Width || null,
-            height: stream.Height || null,
-            bitrate: stream.BitRate || null,
-          }));
-        const pathName = source?.Path ? String(source.Path).split(/[\\/]/).pop() : null;
-        return {
-          index,
-          mediaSourceId: source?.Id || source?.MediaSourceId || null,
-          name: source?.Name || null,
-          fileName: pathName,
-          container: source?.Container || null,
-          sourceWidth: source?.Width || null,
-          sourceHeight: source?.Height || null,
-          videoStreams,
-        };
-      }),
-    }));
-
     for (const mediaSource of mediaSources) {
       streams.push(await buildJellyfinStream(
         cfg,

@@ -1,4 +1,3 @@
-
 const express = require('express');
 const cors = require('cors');
 const axios = require('axios');
@@ -112,6 +111,7 @@ async function authenticateSiloV2(cfg) {
   sessionCache.set(`${baseUrl}::${cfg.username}::${profileId}`, session);
   return session;
 }
+
 function buildV2Headers(session) {
   const headers = {
     Authorization: `Bearer ${session.authToken}`,
@@ -124,7 +124,6 @@ function buildV2Headers(session) {
   }
   return headers;
 }
-
 async function getValidSession(cfg, forceRefresh = false) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const cacheKey = `${baseUrl}::${cfg.username}::${cfg.profileId || ''}`;
@@ -173,7 +172,6 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
     throw err;
   }
 }
-
 async function authenticateJellyfin(cfg) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const response = await axios.post(`${baseUrl}/Users/AuthenticateByName`, {
@@ -301,6 +299,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   console.log(`[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`);
   return streams;
 }
+
 function parseStremioId(rawId) {
   const parts = String(rawId).split(':');
   if (parts[0].startsWith('tt')) {
@@ -374,7 +373,6 @@ async function resolveCinemetaInfo(type, baseId, season = null, episode = null) 
   }
   return null;
 }
-
 async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
   const imdbCand = candidates.find((c) => c.provider === 'imdb');
   const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
@@ -497,6 +495,7 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
   idMapCache.set(cacheKey, list);
   return list;
 }
+
 async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
   // Prefer Cinemeta, as before. A Cinemeta miss must not prevent an ID-based
   // Silo search when TMDB or TVDB identifiers are already available.
@@ -736,7 +735,6 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
     return null;
   }
 }
-
 function episodeMatchesExternalIds(ep, ids) {
   if (!ep || !ids) return false;
   return Boolean(
@@ -773,6 +771,7 @@ function getSiloEpisodeDate(ep) {
 function getSiloEpisodeTitle(ep) {
   return ep?.title || ep?.name || ep?.episode_title || ep?.metadata?.title || ep?.metadata?.name || null;
 }
+
 function getSiloEpisodeNumber(ep) {
   const value = ep?.episode_number ?? ep?.episode ?? ep?.episodeNumber ??
     ep?.number ?? ep?.metadata?.episode_number ?? ep?.metadata?.episode ??
@@ -991,20 +990,20 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, sea
     ? `${title || 'Silo'}\nSE${String(season).padStart(2, '0')} - E${String(episode).padStart(2, '0')}`
     : `${title || item.title || 'Silo'}`;
 
-  console.log('[SiloBridge DEBUG] Stream display:', {
-    title: title,
-    season: season,
-    episode: episode,
-    itemTitle: item.title
-  });
+console.log('[SiloBridge DEBUG] Stream display:', {
+  title: title,
+  season: season,
+  episode: episode,
+  itemTitle: item.title
+});
   return {
-    name: '\u200B',
-    title: isEpisode
-      ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
-      : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
-    url: `${addonBaseUrl}/__media/${mediaKey}`,
-    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
-  };
+name: '\u200B',
+  title: isEpisode
+    ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
+    : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
+  url: `${addonBaseUrl}/__media/${mediaKey}`,
+  behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
+};
 }
 
 
@@ -1015,10 +1014,13 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   let episode = null;
 
   if (seriesId) {
-    const idParts = String(seriesId).split(':');
-    if (idParts.length >= 3) {
-      season = Number(idParts[1]);
-      episode = Number(idParts[2]);
+    // Parse the Stremio ID consistently for IMDb, TMDB, and TVDB formats.
+    // For example, tmdb:312415:19:6 means season 19, episode 6;
+    // the provider ID itself must not be mistaken for the season number.
+    const parsedSeriesId = parseStremioId(seriesId);
+    if (parsedSeriesId && parsedSeriesId.season !== null && parsedSeriesId.episode !== null) {
+      season = parsedSeriesId.season;
+      episode = parsedSeriesId.episode;
     }
   }
 
@@ -1027,13 +1029,14 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   for (const version of versions.slice(0, 5)) {
     try {
       const card = await createPlaybackStream(
-        cfg,
+      cfg,
         item,
         version,
         seriesTitle,
         addonBaseUrl,
         season,
         episode
+
       );
       if (card) cards.push(card);
     } catch (err) {
@@ -1044,6 +1047,8 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   console.log('[SiloBridge DEBUG] Stream cards created:', cards.length);
   return cards;
 }
+
+
 function getManifest(configured = false, cfg = null) {
   return {
     id: 'org.silo.stremio.bridge.v2',
@@ -1220,7 +1225,9 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
             qiXlSeries.content_id,
             parsed.season,
             parsed.episode,
-            { ...epMeta, seriesCandidates: qiXlCandidates },
+            // Do not use QI XL's TMDB episode IDs here: the cross-series fallback
+            // must prove the match by exact title/date or generic episode number/date.
+            { ...epMeta, seriesCandidates: [] },
             { allowGenericEpisodeTitle: true }
           );
           if (fallbackResult.episodes.length) {
@@ -1334,7 +1341,6 @@ async function refreshDirectDownloadTarget(target) {
     target.refreshPromise = null;
   }
 }
-
 app.get('/__media/:mediaKey', async (req, res) => {
   const target = mediaTargets.get(req.params.mediaKey);
   if (!target) {
@@ -1389,5 +1395,7 @@ app.get(['/configure', '/:config/configure'], (_req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(CONFIGURE_HTML);
 });
-  console.log(`[SiloBridge] Server listening on port ${PORT}`);
+
+app.listen(PORT, () => {
+  console.log(`Silo /api/v2 Stremio Bridge running on port ${PORT}`);
 });

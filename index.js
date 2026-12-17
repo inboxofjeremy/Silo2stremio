@@ -688,45 +688,151 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
   return list;
 }
 
+
 async function searchSiloV2(cfg, itemType, parsed) {
   const candidates = await resolveEquivalentIds(parsed, itemType, cfg);
-  const imdbCand = candidates.find((c) => c.provider === 'imdb');
-  const baseId = parsed.provider === 'imdb' ? parsed.id : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
+
+  const imdbCand = candidates.find(
+    candidate => candidate.provider === 'imdb'
+  );
+
+  const baseId =
+    parsed.provider === 'imdb'
+      ? parsed.id
+      : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
+
   const info = await resolveCinemetaInfo(
     itemType === 'movie' ? 'movie' : 'series',
     baseId,
     parsed.season,
     parsed.episode
   );
+
   const title = info?.name;
   const session = await getValidSession(cfg, false);
 
-  if (!title) {
-    return { matches: [], candidates, session, method: 'None' };
-  }
-
-  const { data, session: activeSession } = await siloV2Get(cfg, SILO_V2_ROUTES.searchItemsPath, {
-    source: 'query', q: title, type: itemType,
+  console.log('[SiloBridge DIAGNOSTIC] Series lookup:', {
+    requestedId: `${parsed.provider}:${parsed.id}`,
+    itemType,
+    resolvedCandidates: candidates,
+    cinemetaLookupId: baseId,
+    resolvedTitle: title || null,
+    resolvedYear: info?.year || null,
   });
 
-  const items = Array.isArray(data) ? data : data?.items || [];
-  const idMatches = items.filter((item) => Boolean(matchAnyCandidateId(item, candidates)));
+  if (!title) {
+    console.log(
+      '[SiloBridge DIAGNOSTIC] Search skipped: Cinemeta returned no title.',
+      {
+        requestedId: `${parsed.provider}:${parsed.id}`,
+        candidates,
+      }
+    );
+
+    return {
+      matches: [],
+      candidates,
+      session,
+      method: 'None',
+    };
+  }
+
+  const { data, session: activeSession } = await siloV2Get(
+    cfg,
+    SILO_V2_ROUTES.searchItemsPath,
+    {
+      source: 'query',
+      q: title,
+      type: itemType,
+    }
+  );
+
+  const items = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.items)
+      ? data.items
+      : [];
+
   const normTarget = normalizeTitle(title);
-  const exactTitle = idMatches.filter((item) => normalizeTitle(item.title) === normTarget);
-  const chosen = exactTitle.length > 0 ? exactTitle : idMatches;
+
+  const diagnostics = items.map(item => {
+    const matchedCandidate = matchAnyCandidateId(item, candidates);
+    const normalizedItemTitle = normalizeTitle(item.title);
+
+    return {
+      title: item.title,
+      content_id: item.content_id,
+      providerIds: {
+        imdb_id: item.imdb_id || null,
+        tmdb_id: item.tmdb_id || null,
+        tvdb_id: item.tvdb_id || null,
+      },
+      normalizedTitle: normalizedItemTitle,
+      exactTitleMatch: normalizedItemTitle === normTarget,
+      matchedCandidate: matchedCandidate
+        ? `${matchedCandidate.provider}:${matchedCandidate.id}`
+        : null,
+    };
+  });
+
+  console.log('[SiloBridge DIAGNOSTIC] Silo search response:', {
+    requestedTitle: title,
+    normalizedTitle: normTarget,
+    candidateIds: candidates,
+    returnedCount: items.length,
+    returnedItems: diagnostics,
+  });
+
+  const idMatches = items.filter(item =>
+    Boolean(matchAnyCandidateId(item, candidates))
+  );
+
+  const exactTitle = idMatches.filter(
+    item => normalizeTitle(item.title) === normTarget
+  );
+
+  const chosen = exactTitle.length > 0
+    ? exactTitle
+    : idMatches;
 
   if (chosen.length > 0) {
     const matched = matchAnyCandidateId(chosen[0], candidates);
+
+    console.log('[SiloBridge DIAGNOSTIC] Silo result accepted:', {
+      title: chosen[0].title,
+      content_id: chosen[0].content_id,
+      matchedBy: matched
+        ? `${matched.provider}:${matched.id}`
+        : 'Unknown',
+    });
+
     return {
       matches: [chosen[0]],
       candidates,
       session: activeSession,
-      method: matched ? `ExternalId(${matched.provider}:${matched.id})` : `Title(${title})`,
+      method: matched
+        ? `ExternalId(${matched.provider}:${matched.id})`
+        : `Title(${title})`,
     };
   }
 
-  return { matches: [], candidates, session: activeSession, method: 'None' };
+  console.log('[SiloBridge DIAGNOSTIC] No Silo result accepted:', {
+    requestedTitle: title,
+    returnedCount: items.length,
+    reason: items.length
+      ? 'Silo returned items, but none matched the resolved external IDs.'
+      : 'Silo returned no items for the title search.',
+    candidates,
+  });
+
+  return {
+    matches: [],
+    candidates,
+    session: activeSession,
+    method: 'None',
+  };
 }
+
 
 async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason, targetEpisode) {
   const tmdbSeries = (candidates || []).find((c) => c.provider === 'tmdb');

@@ -1346,48 +1346,19 @@ app.get('/__media/:mediaKey', async (req, res) => {
   if (!target) {
     return res.status(404).send('Playback session not found. Request the stream again.');
   }
+
   try {
+    // Refresh an expiring Silo download link before handing playback to the
+    // player. The player then downloads the media directly from the source
+    // server; this service does not fetch or relay video bytes.
     await refreshDirectDownloadTarget(target);
-    const headers = { ...target.headers };
-    if (req.headers.range) headers.Range = req.headers.range;
-    const upstream = await axios.get(target.url, {
-      headers,
-      responseType: 'stream',
-      timeout: 60000,
-      validateStatus: s => s < 500
-    });
-    res.status(upstream.status);
-    for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
-      if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
-    }
-    const contentType = String(upstream.headers['content-type'] || '');
-    if (contentType.includes('mpegurl') || /\.m3u8(?:$|\?)/i.test(target.url)) {
-      let body = '';
-      upstream.data.setEncoding('utf8');
-      for await (const chunk of upstream.data) body += chunk;
-      const base = new URL(target.url);
-      const proxify = (raw) => {
-        const absolute = new URL(raw, base).toString();
-        const key = crypto.randomBytes(18).toString('base64url');
-        mediaTargets.set(key, {
-          url: absolute,
-          headers: target.headers,
-          serverUrl: target.serverUrl,
-          expiresAt: Date.now() + 4 * 60 * 60 * 1000
-        });
-        return `/__media/${key}`;
-      };
-      body = body.split(/\r?\n/).map(line => {
-        if (!line || line.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (_m, u) => `URI="${proxify(u)}"`);
-        return proxify(line.trim());
-      }).join('\n');
-      res.setHeader('content-type', 'application/vnd.apple.mpegurl');
-      return res.send(body);
-    }
-    upstream.data.pipe(res);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.redirect(307, target.url);
   } catch (err) {
-    console.error('[SiloBridge] Media proxy error:', err.message);
-    if (!res.headersSent) res.status(502).send('Unable to retrieve media from Silo.');
+    console.error('[SiloBridge] Direct playback redirect error:', err.message);
+    if (!res.headersSent) {
+      return res.status(502).send('Unable to prepare the direct media link. Request the stream again.');
+    }
   }
 });
 

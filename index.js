@@ -212,24 +212,27 @@ async function jellyfinGet(cfg, path, params = {}) {
   return response.data;
 }
 
-function jellyfinResolution(mediaSource, item) {
+function jellyfinResolution(mediaSource) {
   const source = mediaSource || {};
-  const streams = Array.isArray(source.MediaStreams) && source.MediaStreams.length
-    ? source.MediaStreams
-    : (Array.isArray(item?.MediaStreams) ? item.MediaStreams : []);
-  const video = streams.find((stream) => stream.Type === 'Video') || {};
+
+  // Use ONLY this media source's streams. Falling back to item.MediaStreams
+  // reuses the same first-version dimensions for every alternate version.
+  const streams = Array.isArray(source.MediaStreams) ? source.MediaStreams : [];
+  const video = streams.find((stream) => String(stream.Type).toLowerCase() === 'video') || {};
   const width = Number(video.Width || source.Width || 0);
   const height = Number(video.Height || source.Height || 0);
+
   if (height >= 2000 || width >= 3500) return '4K';
   if (height >= 1000 || width >= 1900) return '1080p';
   if (height >= 700 || width >= 1200) return '720p';
   if (height > 0) return `${height}p`;
 
-  const sourceLabel = String(source.Name || '');
-  if (/2160|4k/i.test(sourceLabel)) return '4K';
-  if (/1080/i.test(sourceLabel)) return '1080p';
-  if (/720/i.test(sourceLabel)) return '720p';
-  if (/480/i.test(sourceLabel)) return '480p';
+  // Some Jellyfin libraries encode quality in the version label or filename.
+  const sourceLabel = `${source.Name || ''} ${source.Path || ''}`;
+  if (/2160|4k|uhd/i.test(sourceLabel)) return '4K';
+  if (/1080|fhd/i.test(sourceLabel)) return '1080p';
+  if (/720|hd\b/i.test(sourceLabel)) return '720p';
+  if (/480|sd\b/i.test(sourceLabel)) return '480p';
   return 'Quality unknown';
 }
 
@@ -247,7 +250,7 @@ async function buildJellyfinStream(cfg, item, mediaSource, title, addonBaseUrl, 
 
   const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?${params.toString()}`;
   mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
-  const resolution = jellyfinResolution(mediaSource, item);
+  const resolution = jellyfinResolution(mediaSource);
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
   return {
     name: '\u200B',

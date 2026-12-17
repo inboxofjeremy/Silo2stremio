@@ -124,7 +124,6 @@ function buildV2Headers(session) {
   }
   return headers;
 }
-
 async function getValidSession(cfg, forceRefresh = false) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const cacheKey = `${baseUrl}::${cfg.username}::${cfg.profileId || ''}`;
@@ -173,7 +172,6 @@ async function siloV2Get(cfg, path, params = {}, attempt = 0) {
     throw err;
   }
 }
-
 async function authenticateJellyfin(cfg) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const response = await axios.post(`${baseUrl}/Users/AuthenticateByName`, {
@@ -214,136 +212,43 @@ async function jellyfinGet(cfg, path, params = {}) {
   return response.data;
 }
 
-
-function jellyfinResolution(item, source = null) {
-  function resolutionFromStreams(streams) {
-    if (!Array.isArray(streams)) return null;
-
-    const video = streams.find(stream =>
-      stream.Type === 'Video' &&
-      (Number(stream.Width) > 0 || Number(stream.Height) > 0)
-    );
-
-    if (!video) return null;
-
-    const width = Number(video.Width) || 0;
-    const height = Number(video.Height) || 0;
-
-    if (height >= 2000 || width >= 3500) return '4K';
-    if (height >= 1000 || width >= 1900) return '1080p';
-    if (height >= 700 || width >= 1200) return '720p';
-    if (height > 0) return `${height}p`;
-
-    return null;
-  }
-
-  function resolutionFromName(name) {
-    if (!name) return null;
-
-    const match = String(name).match(
-      /(?:^|[\s•])((?:2160|1440|1080|720|576|540|480|360|240)p|4k)(?=[\s•]|$)/i
-    );
-
-    if (!match) return null;
-
-    const value = match[1].toLowerCase();
-
-    return value === '4k' ? '4K' : value;
-  }
-
-  // 1. Use the actual dimensions for this specific media source.
-  const sourceResolution = resolutionFromStreams(
-    source?.MediaStreams
-  );
-
-  if (sourceResolution) return sourceResolution;
-
-  // 2. Use the resolution included in this source's name.
-  const sourceNameResolution = resolutionFromName(source?.Name);
-
-  if (sourceNameResolution) return sourceNameResolution;
-
-  // 3. Only use item-level metadata when it cannot mix
-  //    information from multiple media sources.
-  const mediaSources = Array.isArray(item?.MediaSources)
-    ? item.MediaSources
-    : [];
-
-  if (!source && mediaSources.length <= 1) {
-    const itemResolution = resolutionFromStreams(
-      item?.MediaStreams
-    );
-
-    if (itemResolution) return itemResolution;
-  }
-
-  // 4. No reliable resolution information was provided.
-  return 'Unknown resolution';
+function jellyfinResolution(item) {
+  const source = item?.MediaSources?.[0] || {};
+  const video = (source.MediaStreams || []).find((stream) => stream.Type === 'Video') || {};
+  const width = Number(video.Width || 0);
+  const height = Number(video.Height || 0);
+  if (height >= 2000 || width >= 3500) return '4K';
+  if (height >= 1000 || width >= 1900) return '1080p';
+  if (height >= 700 || width >= 1200) return '720p';
+  if (height > 0) return `${height}p`;
+  return source.Name || 'Jellyfin';
 }
 
-
-
-
-async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null, source = null) {
+async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null, episode = null) {
   const mediaKey = crypto.randomBytes(18).toString('base64url');
-  const params = new URLSearchParams({
-    static: 'true',
-    api_key: cfg.accessToken,
-  });
-  if (source?.Id) {
-    params.set('mediaSourceId', String(source.Id));
-  }
-  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?${params.toString()}`;
+  const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?static=true&api_key=${encodeURIComponent(cfg.accessToken)}`;
   mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
-  const resolution = jellyfinResolution(item, source);
+  const resolution = jellyfinResolution(item);
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
-  const displayLines = [
-    resolution,
-    isEpisode
-      ? `${item.SeriesName || title || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
-      : (title || item.Name || 'Jellyfin'),
-    cfg.addonName || 'Jellyfin',
-  ].filter(Boolean);
   return {
     name: '\u200B',
-    title: displayLines.join('\n'),
+    title: isEpisode
+      ? `${title || item.SeriesName || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`
+      : `${title || item.Name || 'Jellyfin'}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`,
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'jellyfin-original' },
   };
 }
 
-
 async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   const parsed = parseStremioId(id);
   if (!parsed) return [];
-
   const itemType = type === 'movie' ? 'Movie' : 'Series';
-
-  const candidates = await resolveEquivalentIds(
-    parsed,
-    type === 'movie' ? 'movie' : 'series',
-    cfg
-  );
-
-  const imdb = candidates.find(
-    candidate => candidate.provider === 'imdb'
-  );
-
-  const lookupId =
-    imdb?.id ||
-    (parsed.provider === 'imdb'
-      ? parsed.id
-      : `${parsed.provider}:${parsed.id}`);
-
-  const meta = await resolveCinemetaInfo(
-    type === 'movie' ? 'movie' : 'series',
-    lookupId,
-    parsed.season,
-    parsed.episode
-  );
-
+  const candidates = await resolveEquivalentIds(parsed, type === 'movie' ? 'movie' : 'series', cfg);
+  const imdb = candidates.find((candidate) => candidate.provider === 'imdb');
+  const lookupId = imdb?.id || (parsed.provider === 'imdb' ? parsed.id : `${parsed.provider}:${parsed.id}`);
+  const meta = await resolveCinemetaInfo(type === 'movie' ? 'movie' : 'series', lookupId, parsed.season, parsed.episode);
   if (!meta?.name) return [];
-
   const search = await jellyfinGet(cfg, '/Items', {
     userId: cfg.userId,
     searchTerm: meta.name,
@@ -352,161 +257,46 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     fields: 'ProviderIds,MediaSources,MediaStreams',
     limit: 50,
   });
-
   const items = Array.isArray(search?.Items) ? search.Items : [];
-
-  const idMatches = items.filter(item =>
-    jellyfinProviderMatch(item, candidates)
-  );
-
-  const exactTitle = items.filter(item =>
+  const idMatches = items.filter((item) => jellyfinProviderMatch(item, candidates));
+  const exactTitle = items.filter((item) =>
     normalizeTitle(item.Name) === normalizeTitle(meta.name) &&
-    (!meta.year ||
-      !item.ProductionYear ||
-      Number(item.ProductionYear) === Number(meta.year))
+    (!meta.year || !item.ProductionYear || Number(item.ProductionYear) === Number(meta.year))
   );
-
   const shows = idMatches.length ? idMatches : exactTitle;
-
   if (!shows.length) {
     console.log(`[Jellyfin] No ${itemType} match for ${meta.name} (${id})`);
     return [];
   }
-
   let playable = [];
-
   if (type === 'movie') {
     playable = shows;
   } else if (parsed.season !== null && parsed.episode !== null) {
     for (const show of shows) {
-      const episodeData = await jellyfinGet(
-        cfg,
-        `/Shows/${encodeURIComponent(show.Id)}/Episodes`,
-        {
-          userId: cfg.userId,
-          season: parsed.season,
-          fields: 'ProviderIds,MediaSources,MediaStreams',
-        }
-      );
-
-      const episodes = Array.isArray(episodeData?.Items)
-        ? episodeData.Items
-        : [];
-
-      const matched = episodes.filter(ep =>
-        Number(ep.ParentIndexNumber) === Number(parsed.season) &&
-        Number(ep.IndexNumber) === Number(parsed.episode)
-      );
-
+      const episodeData = await jellyfinGet(cfg, `/Shows/${encodeURIComponent(show.Id)}/Episodes`, {
+        userId: cfg.userId,
+        season: parsed.season,
+        fields: 'ProviderIds,MediaSources,MediaStreams',
+      });
+      const episodes = Array.isArray(episodeData?.Items) ? episodeData.Items : [];
+      const matched = episodes.filter((ep) => Number(ep.ParentIndexNumber) === Number(parsed.season) && Number(ep.IndexNumber) === Number(parsed.episode));
       playable.push(...matched);
     }
   }
-
   const streams = [];
-
   for (let item of playable) {
-    // Check whether each media source has its own video stream metadata.
-    const hasSourceVideoStreams = (item.MediaSources || []).some(source =>
-      (source.MediaStreams || []).some(stream =>
-        stream.Type === 'Video' &&
-        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
-      )
-    );
-
-    // Item-level streams are only a safe fallback when there is
-    // no more than one media source.
-    const hasSingleSourceItemVideo =
-      (!item.MediaSources || item.MediaSources.length <= 1) &&
-      (item.MediaStreams || []).some(stream =>
-        stream.Type === 'Video' &&
-        (Number(stream.Width) > 0 || Number(stream.Height) > 0)
-      );
-
-    if (!hasSourceVideoStreams && !hasSingleSourceItemVideo) {
+    if (!Array.isArray(item.MediaSources) || !item.MediaSources.length) {
       try {
-        const details = await jellyfinGet(
-          cfg,
-          `/Items/${encodeURIComponent(item.Id)}`,
-          {
-            userId: cfg.userId,
-            fields: 'MediaSources,MediaStreams,ProviderIds',
-          }
-        );
-
-        item = { ...item, ...details };
+        item = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
+          userId: cfg.userId, fields: 'MediaSources,MediaStreams,ProviderIds',
+        });
       } catch (err) {
-        console.warn(
-          '[Jellyfin] Could not load media details:',
-          item.Id,
-          err.message
-        );
+        console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
       }
     }
-
-    const sources =
-      Array.isArray(item.MediaSources) && item.MediaSources.length
-        ? item.MediaSources
-        : [null];
-
-    for (const source of sources) {
-      const resolution = jellyfinResolution(item, source);
-
-      console.log('[Jellyfin] Media source diagnostic:', {
-  item: item.Name,
-  itemId: item.Id,
-
-  itemLevelVideoStreams: (item.MediaStreams || [])
-    .filter(stream => stream.Type === 'Video')
-    .map(stream => ({
-      width: stream.Width,
-      height: stream.Height,
-      displayTitle: stream.DisplayTitle,
-      videoRange: stream.VideoRange,
-      videoCodec: stream.Codec,
-      bitrate: stream.BitRate,
-      keys: Object.keys(stream),
-    })),
-
-  mediaSource: source ? {
-    id: source.Id,
-    name: source.Name,
-    container: source.Container,
-    size: source.Size,
-    videoStreams: (source.MediaStreams || [])
-      .filter(stream => stream.Type === 'Video')
-      .map(stream => ({
-        width: stream.Width,
-        height: stream.Height,
-        displayTitle: stream.DisplayTitle,
-        videoRange: stream.VideoRange,
-        videoCodec: stream.Codec,
-        bitrate: stream.BitRate,
-        keys: Object.keys(stream),
-      })),
-    mediaStreamCount: source.MediaStreams?.length || 0,
-    keys: Object.keys(source),
-  } : null,
-});
-   
-
-      streams.push(
-        await buildJellyfinStream(
-          cfg,
-          item,
-          meta.name,
-          addonBaseUrl,
-          type === 'series' ? parsed.season : null,
-          type === 'series' ? parsed.episode : null,
-          source
-        )
-      );
-    }
+    streams.push(await buildJellyfinStream(cfg, item, meta.name, addonBaseUrl, type === 'series' ? parsed.season : null, type === 'series' ? parsed.episode : null));
   }
-
-  console.log(
-    `[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`
-  );
-
+  console.log(`[Jellyfin] ${type} ${id} -> ${streams.length} stream(s)`);
   return streams;
 }
 
@@ -532,6 +322,7 @@ function parseStremioId(rawId) {
   return null;
 }
 
+// Matches Silo native AdminCatalogItem fields (imdb_id, tmdb_id, tvdb_id)
 function matchCatalogItemId(item, provider, targetId) {
   if (!item) return false;
   const p = provider.toLowerCase();
@@ -582,7 +373,6 @@ async function resolveCinemetaInfo(type, baseId, season = null, episode = null) 
   }
   return null;
 }
-
 async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
   const imdbCand = candidates.find((c) => c.provider === 'imdb');
   const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
@@ -598,6 +388,7 @@ async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
     epReleased = cine?.epReleased || null;
   }
 
+  // Fill whichever metadata field Cinemeta did not provide.
   if ((!epTitle || !epReleased) && (imdbCand?.id || tvdbCand?.id)) {
     try {
       const lookupUrl = imdbCand?.id
@@ -630,23 +421,6 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
   const found = new Map([[`${incoming.provider}:${incoming.id}`, incoming]]);
   const stremioType = itemType === 'movie' ? 'movie' : 'series';
   const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
-
-  if (parsed.provider === 'imdb' && tmdbKey) {
-    try {
-      const findRes = await axios.get(
-        `https://api.themoviedb.org/3/find/${encodeURIComponent(parsed.id)}`,
-        { params: { api_key: tmdbKey, external_source: 'imdb_id' }, timeout: 5000 }
-      );
-      const tvResults = Array.isArray(findRes.data?.tv_results) ? findRes.data.tv_results : [];
-      const movieResults = Array.isArray(findRes.data?.movie_results) ? findRes.data.movie_results : [];
-      const primary = itemType === 'movie' ? movieResults[0] : tvResults[0];
-      if (primary?.id) {
-        found.set(`tmdb:${primary.id}`, { provider: 'tmdb', id: String(primary.id) });
-      }
-    } catch {
-      // Ignore TMDB find error
-    }
-  }
 
   if (parsed.provider === 'tmdb' && tmdbKey) {
     try {
@@ -688,18 +462,13 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
   return list;
 }
 
-
-async function searchSiloV2(cfg, itemType, parsed) {
-  const candidates = await resolveEquivalentIds(parsed, itemType, cfg);
-
-  const imdbCand = candidates.find(
-    candidate => candidate.provider === 'imdb'
-  );
-
-  const baseId =
-    parsed.provider === 'imdb'
-      ? parsed.id
-      : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
+async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
+  // Prefer Cinemeta, as before. A Cinemeta miss must not prevent an ID-based
+  // Silo search when TMDB or TVDB identifiers are already available.
+  const imdbCand = candidates.find((c) => c.provider === 'imdb');
+  const baseId = parsed.provider === 'imdb'
+    ? parsed.id
+    : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
 
   const info = await resolveCinemetaInfo(
     itemType === 'movie' ? 'movie' : 'series',
@@ -708,131 +477,159 @@ async function searchSiloV2(cfg, itemType, parsed) {
     parsed.episode
   );
 
-  const title = info?.name;
-  const session = await getValidSession(cfg, false);
+  if (info?.name) {
+    return { title: info.name, year: info.year || null, source: 'Cinemeta' };
+  }
+
+  console.warn('[SiloBridge DIAGNOSTIC] Cinemeta title unavailable; trying metadata fallback.', {
+    requestedId: `${parsed.provider}:${parsed.id}`,
+    candidates,
+  });
+
+  // Use the configured/environment TMDB key and the incoming TMDB series ID.
+  if (itemType === 'series' && parsed.provider === 'tmdb') {
+    const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
+    if (tmdbKey) {
+      try {
+        const response = await axios.get(
+          `https://api.themoviedb.org/3/tv/${encodeURIComponent(parsed.id)}`,
+          { params: { api_key: tmdbKey }, timeout: 7000 }
+        );
+        const name = response.data?.name;
+        if (name) {
+          const year = response.data?.first_air_date
+            ? Number(String(response.data.first_air_date).slice(0, 4))
+            : null;
+          console.log('[SiloBridge DIAGNOSTIC] Series title resolved through TMDB:', {
+            title: name, year,
+          });
+          return { title: name, year, source: 'TMDB' };
+        }
+      } catch (err) {
+        console.warn('[SiloBridge DIAGNOSTIC] TMDB title fallback failed:', {
+          status: err.response?.status,
+          error: err.response?.data || err.message,
+        });
+      }
+    } else {
+      console.warn('[SiloBridge DIAGNOSTIC] TMDB title fallback unavailable: TMDB_API_KEY is not configured.');
+    }
+  }
+
+  // TVMaze can resolve the show title directly from the known TVDB ID.
+  if (itemType === 'series') {
+    const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
+    if (tvdbCand?.id) {
+      try {
+        const response = await axios.get('https://api.tvmaze.com/lookup/shows', {
+          params: { thetvdb: tvdbCand.id },
+          timeout: 7000,
+        });
+        const name = response.data?.name;
+        if (name) {
+          const year = response.data?.premiered
+            ? Number(String(response.data.premiered).slice(0, 4))
+            : null;
+          console.log('[SiloBridge DIAGNOSTIC] Series title resolved through TVMaze:', {
+            title: name, year, tvdb: tvdbCand.id,
+          });
+          return { title: name, year, source: 'TVMaze' };
+        }
+      } catch (err) {
+        console.warn('[SiloBridge DIAGNOSTIC] TVMaze title fallback failed:', {
+          status: err.response?.status,
+          error: err.response?.data || err.message,
+        });
+      }
+    }
+  }
+
+  console.warn('[SiloBridge DIAGNOSTIC] All series title lookups failed:', {
+    requestedId: `${parsed.provider}:${parsed.id}`,
+    candidates,
+  });
+  return { title: null, year: null, source: 'None' };
+}
+
+async function searchSiloV2(cfg, itemType, parsed) {
+  const candidates = await resolveEquivalentIds(parsed, itemType, cfg);
 
   console.log('[SiloBridge DIAGNOSTIC] Series lookup:', {
     requestedId: `${parsed.provider}:${parsed.id}`,
     itemType,
     resolvedCandidates: candidates,
-    cinemetaLookupId: baseId,
-    resolvedTitle: title || null,
-    resolvedYear: info?.year || null,
+  });
+
+  const resolved = await resolveSiloSearchTitle(cfg, parsed, candidates, itemType);
+  const title = resolved.title;
+  const session = await getValidSession(cfg, false);
+
+  console.log('[SiloBridge DIAGNOSTIC] Search title resolution:', {
+    requestedId: `${parsed.provider}:${parsed.id}`,
+    title,
+    year: resolved.year,
+    source: resolved.source,
   });
 
   if (!title) {
-    console.log(
-      '[SiloBridge DIAGNOSTIC] Search skipped: Cinemeta returned no title.',
-      {
-        requestedId: `${parsed.provider}:${parsed.id}`,
-        candidates,
-      }
-    );
-
-    return {
-      matches: [],
+    console.warn('[SiloBridge DIAGNOSTIC] Search skipped: no title could be resolved.', {
+      requestedId: `${parsed.provider}:${parsed.id}`,
       candidates,
-      session,
-      method: 'None',
-    };
+    });
+    return { matches: [], candidates, session, method: 'None' };
   }
 
   const { data, session: activeSession } = await siloV2Get(
     cfg,
     SILO_V2_ROUTES.searchItemsPath,
-    {
-      source: 'query',
-      q: title,
-      type: itemType,
-    }
+    { source: 'query', q: title, type: itemType }
   );
 
-  const items = Array.isArray(data)
-    ? data
-    : Array.isArray(data?.items)
-      ? data.items
-      : [];
-
-  const normTarget = normalizeTitle(title);
-
-  const diagnostics = items.map(item => {
-    const matchedCandidate = matchAnyCandidateId(item, candidates);
-    const normalizedItemTitle = normalizeTitle(item.title);
-
-    return {
+  const items = Array.isArray(data) ? data : data?.items || [];
+  console.log('[SiloBridge DIAGNOSTIC] Silo series search results:', {
+    title,
+    titleSource: resolved.source,
+    resultCount: items.length,
+    results: items.map((item) => ({
       title: item.title,
       content_id: item.content_id,
-      providerIds: {
-        imdb_id: item.imdb_id || null,
-        tmdb_id: item.tmdb_id || null,
-        tvdb_id: item.tvdb_id || null,
-      },
-      normalizedTitle: normalizedItemTitle,
-      exactTitleMatch: normalizedItemTitle === normTarget,
-      matchedCandidate: matchedCandidate
-        ? `${matchedCandidate.provider}:${matchedCandidate.id}`
-        : null,
-    };
+      tmdb_id: item.tmdb_id,
+      imdb_id: item.imdb_id,
+      tvdb_id: item.tvdb_id,
+    })),
   });
 
-  console.log('[SiloBridge DIAGNOSTIC] Silo search response:', {
-    requestedTitle: title,
-    normalizedTitle: normTarget,
-    candidateIds: candidates,
-    returnedCount: items.length,
-    returnedItems: diagnostics,
-  });
-
-  const idMatches = items.filter(item =>
-    Boolean(matchAnyCandidateId(item, candidates))
-  );
-
-  const exactTitle = idMatches.filter(
-    item => normalizeTitle(item.title) === normTarget
-  );
-
-  const chosen = exactTitle.length > 0
-    ? exactTitle
-    : idMatches;
+  // Preserve strict external-ID matching. Do not accept a title-only match.
+  const idMatches = items.filter((item) => Boolean(matchAnyCandidateId(item, candidates)));
+  const normTarget = normalizeTitle(title);
+  const exactTitle = idMatches.filter((item) => normalizeTitle(item.title) === normTarget);
+  const chosen = exactTitle.length > 0 ? exactTitle : idMatches;
 
   if (chosen.length > 0) {
     const matched = matchAnyCandidateId(chosen[0], candidates);
-
-    console.log('[SiloBridge DIAGNOSTIC] Silo result accepted:', {
+    console.log('[SiloBridge DIAGNOSTIC] Silo series accepted:', {
       title: chosen[0].title,
       content_id: chosen[0].content_id,
-      matchedBy: matched
-        ? `${matched.provider}:${matched.id}`
-        : 'Unknown',
+      matchedBy: matched ? `${matched.provider}:${matched.id}` : null,
+      titleSource: resolved.source,
     });
-
     return {
       matches: [chosen[0]],
       candidates,
       session: activeSession,
-      method: matched
-        ? `ExternalId(${matched.provider}:${matched.id})`
-        : `Title(${title})`,
+      method: matched ? `ExternalId(${matched.provider}:${matched.id})` : `Title(${title})`,
     };
   }
 
-  console.log('[SiloBridge DIAGNOSTIC] No Silo result accepted:', {
-    requestedTitle: title,
-    returnedCount: items.length,
-    reason: items.length
-      ? 'Silo returned items, but none matched the resolved external IDs.'
-      : 'Silo returned no items for the title search.',
+  console.warn('[SiloBridge DIAGNOSTIC] No Silo series matched the resolved title and IDs:', {
+    requestedId: `${parsed.provider}:${parsed.id}`,
+    title,
+    titleSource: resolved.source,
     candidates,
+    siloResults: items.length,
   });
-
-  return {
-    matches: [],
-    candidates,
-    session: activeSession,
-    method: 'None',
-  };
+  return { matches: [], candidates, session: activeSession, method: 'None' };
 }
-
 
 async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason, targetEpisode) {
   const tmdbSeries = (candidates || []).find((c) => c.provider === 'tmdb');
@@ -875,7 +672,6 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
     return null;
   }
 }
-
 function episodeMatchesExternalIds(ep, ids) {
   if (!ep || !ids) return false;
   return Boolean(
@@ -893,14 +689,6 @@ function normalizeEpisodeDate(value) {
   const parsed = new Date(text);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toISOString().slice(0, 10);
-}
-
-function episodeDateDistanceDays(firstDate, secondDate) {
-  if (!firstDate || !secondDate) return null;
-  const first = Date.parse(`${firstDate}T00:00:00Z`);
-  const second = Date.parse(`${secondDate}T00:00:00Z`);
-  if (!Number.isFinite(first) || !Number.isFinite(second)) return null;
-  return Math.round(Math.abs(first - second) / 86400000);
 }
 
 function getSiloEpisodeDate(ep) {
@@ -921,39 +709,9 @@ function getSiloEpisodeTitle(ep) {
   return ep?.title || ep?.name || ep?.episode_title || ep?.metadata?.title || ep?.metadata?.name || null;
 }
 
-function parseSiloEpisodeNumbers(ep) {
-  const seasonNum = Number(ep?.season_number ?? ep?.season ?? ep?.parent_index_number);
-  const episodeNum = Number(ep?.episode_number ?? ep?.episode ?? ep?.index_number);
-  if (Number.isInteger(seasonNum) && Number.isInteger(episodeNum)) {
-    return { season: seasonNum, episode: episodeNum };
-  }
-
-  const match = String(ep?.content_id || ep?.id || '').match(/-(\d+)-(\d+)$/);
-  if (match) {
-    return { season: Number(match[1]), episode: Number(match[2]) };
-  }
-  return null;
-}
-
-function isPlaceholderTitle(normalizedTitle) {
-  return !normalizedTitle || ['tba', 'tbd', 'untitled', 'episode'].includes(normalizedTitle);
-}
-
 async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, meta = null) {
   let seasonResults = [];
   let activeSession = null;
-
-  console.log('\n[SiloBridge DIAGNOSTIC] ===== EPISODE LOOKUP START =====');
-  console.log('[SiloBridge DIAGNOSTIC] Requested episode:', {
-    seriesContentId,
-    targetSeason,
-    targetEpisode,
-    requestedTitle: meta?.epTitle || null,
-    requestedReleaseDate: meta?.epReleased || null,
-    seriesCandidates: meta?.seriesCandidates || [],
-  });
-
-  // Resolve the requested episode's external IDs using TMDB.
   const requestedIds = await resolveRequestedEpisodeExternalIds(
     cfg,
     meta?.seriesCandidates || [],
@@ -961,88 +719,34 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     targetEpisode
   );
 
-  console.log('[SiloBridge DIAGNOSTIC] Requested external IDs:', requestedIds);
-
   const seasonsPath = SILO_V2_ROUTES.seriesSeasonsPath.replace(
     '{seriesId}',
     encodeURIComponent(seriesContentId)
   );
-
-  console.log('[SiloBridge DIAGNOSTIC] Fetching Silo seasons:', seasonsPath);
-
   const seasonsResult = await siloV2Get(cfg, seasonsPath);
   activeSession = seasonsResult.session || activeSession;
-
   const seasonsData = seasonsResult.data || {};
   const seasons = Array.isArray(seasonsData)
     ? seasonsData
     : (seasonsData.items || []);
 
-  console.log('[SiloBridge DIAGNOSTIC] Silo seasons returned:', seasons.length);
-
-  console.log(
-    '[SiloBridge DIAGNOSTIC] Season list:',
-    seasons.map((season) => ({
-      season_number: season.season_number,
-      title: season.title || season.name || null,
-      content_id: season.content_id || null,
-    }))
-  );
-
-  if (!seasons.length) {
-    console.warn(
-      '[SiloBridge DIAGNOSTIC] No seasons returned for series:',
-      seriesContentId
-    );
-  }
-
   // Search every Silo season because Silo and Stremio may number seasons differently.
   for (let i = 0; i < seasons.length; i += 5) {
     const batch = seasons.slice(i, i + 5);
-
-    console.log(
-      '[SiloBridge DIAGNOSTIC] Fetching season batch:',
-      batch.map((season) => season.season_number)
-    );
-
     const batchResults = await Promise.all(
       batch.map(async (season) => {
         const path = SILO_V2_ROUTES.seriesEpisodesPath
           .replace('{seriesId}', encodeURIComponent(seriesContentId))
-          .replace(
-            '{seasonNumber}',
-            encodeURIComponent(String(season.season_number))
-          );
-
+          .replace('{seasonNumber}', encodeURIComponent(String(season.season_number)));
         try {
-          const result = await siloV2Get(cfg, path);
-
-          const data = result.data || {};
-          const episodes = Array.isArray(data)
-            ? data
-            : (data.items || []);
-
-          console.log(
-            '[SiloBridge DIAGNOSTIC] Season episode response:',
-            {
-              siloSeason: season.season_number,
-              episodeCount: episodes.length,
-              path,
-            }
-          );
-
-          return result;
+          return await siloV2Get(cfg, path);
         } catch (err) {
           console.error(
-            '[SiloBridge DIAGNOSTIC] Season episode lookup failed:',
-            {
-              siloSeason: season.season_number,
-              status: err.response?.status || null,
-              response: err.response?.data || null,
-              message: err.message,
-            }
+            '[SiloBridge] Season episode lookup failed:',
+            season.season_number,
+            err.response?.status || '',
+            err.response?.data || err.message
           );
-
           return null;
         }
       })
@@ -1050,219 +754,83 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
 
     for (const seasonResult of batchResults) {
       if (!seasonResult) continue;
-
       activeSession = seasonResult.session || activeSession;
-
       const data = seasonResult.data || {};
-      const episodes = Array.isArray(data)
-        ? data
-        : (data.items || []);
-
+      const episodes = Array.isArray(data) ? data : (data.items || []);
       seasonResults.push(...episodes);
     }
   }
 
-  console.log(
-    '[SiloBridge DIAGNOSTIC] Total Silo episode records collected:',
-    seasonResults.length
-  );
-
-  // Show the episode metadata Silo actually returned.
-  // This is especially useful when external IDs or air dates are missing.
-  console.log(
-    '[SiloBridge DIAGNOSTIC] Silo episode candidates:',
-    seasonResults.map((ep) => ({
-      content_id: ep.content_id || null,
-      title: getSiloEpisodeTitle(ep),
-      season_number: ep.season_number ?? ep.season ?? null,
-      episode_number: ep.episode_number ?? ep.episode ?? null,
-      tmdb_id: ep.tmdb_id || null,
-      imdb_id: ep.imdb_id || null,
-      tvdb_id: ep.tvdb_id || null,
-      air_date: getSiloEpisodeDate(ep),
-      raw_air_date: ep.air_date || ep.airdate || ep.released || null,
-    }))
-  );
-
-  // First attempt: exact external-ID matching.
   let matched = requestedIds
-    ? seasonResults.filter((ep) =>
-        episodeMatchesExternalIds(ep, requestedIds)
-      )
+    ? seasonResults.filter((ep) => episodeMatchesExternalIds(ep, requestedIds))
     : [];
 
   if (matched.length) {
-    console.log(
-      '[SiloBridge DIAGNOSTIC] Episode match method: exact external ID'
-    );
-
-    console.log(
-      '[SiloBridge DIAGNOSTIC] Exact ID matches:',
-      matched.map((ep) => ({
-        content_id: ep.content_id,
-        title: getSiloEpisodeTitle(ep),
-        tmdb_id: ep.tmdb_id || null,
-        imdb_id: ep.imdb_id || null,
-        tvdb_id: ep.tvdb_id || null,
-      }))
-    );
+    console.log('[SiloBridge DEBUG] Episode match method: exact external ID');
   } else {
-    console.log(
-      '[SiloBridge DIAGNOSTIC] No exact external-ID match found.'
-    );
-
     // Fallback is allowed only when BOTH normalized title and exact air date match.
     // Never match by title alone, date alone, or season/episode numbering alone.
     const requestedTitle = normalizeTitle(meta?.epTitle);
     const requestedDate = normalizeEpisodeDate(meta?.epReleased);
 
-    console.log(
-      '[SiloBridge DIAGNOSTIC] Checking title/date fallback:',
-      {
-        requestedTitle,
-        requestedDate,
-        idLookupAvailable: Boolean(requestedIds),
-      }
-    );
-
     if (requestedTitle && requestedDate) {
       const fallbackMatches = seasonResults.filter((ep) => {
         const siloTitle = normalizeTitle(getSiloEpisodeTitle(ep));
         const siloDate = getSiloEpisodeDate(ep);
-
-        return (
-          siloTitle === requestedTitle &&
-          siloDate === requestedDate
-        );
+        return siloTitle === requestedTitle && siloDate === requestedDate;
       });
-
-      console.log(
-        '[SiloBridge DIAGNOSTIC] Title/date fallback candidates:',
-        fallbackMatches.map((ep) => ({
-          content_id: ep.content_id,
-          title: getSiloEpisodeTitle(ep),
-          air_date: getSiloEpisodeDate(ep),
-        }))
-      );
 
       if (fallbackMatches.length === 1) {
         matched = fallbackMatches;
-
-        console.log(
-          '[SiloBridge DIAGNOSTIC] Episode match method: exact normalized title + air date'
-        );
+        console.log('[SiloBridge DEBUG] Episode match method: exact normalized title + air date');
       } else if (fallbackMatches.length > 1) {
         console.warn(
-          '[SiloBridge DIAGNOSTIC] Title/date fallback was ambiguous; refusing to choose:',
-          {
-            matchCount: fallbackMatches.length,
-            requestedTitle,
-            requestedDate,
-          }
+          '[SiloBridge DEBUG] Title/date fallback was ambiguous; refusing to choose:',
+          fallbackMatches.length,
+          requestedTitle,
+          requestedDate
         );
       } else {
         console.log(
-          '[SiloBridge DIAGNOSTIC] No exact ID or unique title/date match; returning no episode.',
-          {
-            requestedTitle,
-            requestedDate,
-            idLookupAvailable: Boolean(requestedIds),
-            totalSiloEpisodesChecked: seasonResults.length,
-          }
+          '[SiloBridge DEBUG] No exact ID or unique title/date match; returning no episode.',
+          { requestedTitle, requestedDate, idLookupAvailable: Boolean(requestedIds) }
         );
       }
     } else {
       console.log(
-        '[SiloBridge DIAGNOSTIC] Cannot use title/date fallback because metadata is incomplete.',
-        {
-          requestedTitle: meta?.epTitle || null,
-          requestedDate: meta?.epReleased || null,
-        }
+        '[SiloBridge DEBUG] Cannot use title/date fallback because metadata is incomplete.',
+        { requestedTitle: meta?.epTitle || null, requestedDate: meta?.epReleased || null }
       );
     }
   }
 
-  console.log(
-    '[SiloBridge DIAGNOSTIC] Final matched episode count:',
-    matched.length
-  );
-
-  // Hydrate matched episodes with their watch data.
   const hydrated = [];
-
   for (const ep of matched) {
     try {
       const watchPath = `/api/v2/watch/${encodeURIComponent(ep.content_id)}`;
-
-      console.log(
-        '[SiloBridge DIAGNOSTIC] Fetching episode watch data:',
-        {
-          title: getSiloEpisodeTitle(ep),
-          content_id: ep.content_id,
-          path: watchPath,
-        }
-      );
-
       const watchResult = await siloV2Get(cfg, watchPath);
       activeSession = watchResult.session || activeSession;
 
       const watchData = watchResult.data || {};
-
-      hydrated.push({
-        ...ep,
-        ...watchData,
-      });
+      hydrated.push({ ...ep, ...watchData });
 
       console.log(
-        '[SiloBridge DIAGNOSTIC] Episode watch data received:',
-        {
-          title: getSiloEpisodeTitle(ep),
-          content_id: ep.content_id,
-          versions: Array.isArray(watchData.versions)
-            ? watchData.versions.length
-            : 0,
-          versionDetails: Array.isArray(watchData.versions)
-            ? watchData.versions.map((version) => ({
-                file_id: version.file_id || null,
-                media_file_id: version.media_file_id || null,
-                name: version.name || null,
-                quality: version.quality || null,
-              }))
-            : [],
-        }
+        '[SiloBridge DEBUG] Episode watch data:',
+        getSiloEpisodeTitle(ep),
+        'versions:',
+        Array.isArray(watchData.versions) ? watchData.versions.length : 0
       );
     } catch (err) {
       console.error(
-        '[SiloBridge DIAGNOSTIC] Episode watch lookup failed:',
-        {
-          title: getSiloEpisodeTitle(ep),
-          content_id: ep.content_id,
-          status: err.response?.status || null,
-          response: err.response?.data || null,
-          message: err.message,
-        }
+        '[SiloBridge] Episode watch lookup failed:',
+        getSiloEpisodeTitle(ep),
+        err.response?.status || '',
+        err.response?.data || err.message
       );
     }
   }
 
-  console.log(
-    '[SiloBridge DIAGNOSTIC] Episode lookup finished:',
-    {
-      seriesContentId,
-      targetSeason,
-      targetEpisode,
-      totalEpisodesChecked: seasonResults.length,
-      matchedEpisodes: matched.length,
-      hydratedEpisodes: hydrated.length,
-    }
-  );
-
-  console.log('[SiloBridge DIAGNOSTIC] ===== EPISODE LOOKUP END =====\n');
-
-  return {
-    episodes: hydrated,
-    session: activeSession,
-  };
+  return { episodes: hydrated, session: activeSession };
 }
 
 const mediaTargets = new Map();
@@ -1296,7 +864,6 @@ function playbackRequestBody(profileId, fileId, installationId) {
     },
   };
 }
-
 async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, season = null, episode = null) {
   const session = await getValidSession(cfg);
   const fileId = version?.media_file_id || version?.file_id;
@@ -1328,31 +895,36 @@ async function createPlaybackStream(cfg, item, version, title, addonBaseUrl, sea
     refreshPromise: null,
   });
 
-  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
-  const resolution = version?.resolution;
-
-  console.log('[SiloBridge DEBUG] Stream display:', {
-    title: title,
-    season: season,
-    episode: episode,
-    itemTitle: item.title
-  });
-
-  const displayLines = [
-    resolution,
-    isEpisode
-      ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}`
-      : (title || item.title || 'Silo'),
-    cfg?.addonName || 'Silo',
+  const parts = [
+    version?.resolution,
+    version?.codec_video,
+    version?.codec_audio,
+    version?.container,
+    version?.edition
   ].filter(Boolean);
 
+  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
+
+  const displayTitle = isEpisode
+    ? `${title || 'Silo'}\nSE${String(season).padStart(2, '0')} - E${String(episode).padStart(2, '0')}`
+    : `${title || item.title || 'Silo'}`;
+
+console.log('[SiloBridge DEBUG] Stream display:', {
+  title: title,
+  season: season,
+  episode: episode,
+  itemTitle: item.title
+});
   return {
-    name: '\u200B',
-    title: displayLines.join('\n'),
-    url: `${addonBaseUrl}/__media/${mediaKey}`,
-    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
-  };
+name: '\u200B',
+  title: isEpisode
+    ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
+    : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
+  url: `${addonBaseUrl}/__media/${mediaKey}`,
+  behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
+};
 }
+
 
 async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', seriesId = null) {
   const versions = Array.isArray(item.versions) ? item.versions : [];
@@ -1373,13 +945,14 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   for (const version of versions.slice(0, 5)) {
     try {
       const card = await createPlaybackStream(
-        cfg,
+      cfg,
         item,
         version,
         seriesTitle,
         addonBaseUrl,
         season,
         episode
+
       );
       if (card) cards.push(card);
     } catch (err) {
@@ -1390,6 +963,7 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
   console.log('[SiloBridge DEBUG] Stream cards created:', cards.length);
   return cards;
 }
+
 
 function getManifest(configured = false, cfg = null) {
   return {
@@ -1407,7 +981,6 @@ function getManifest(configured = false, cfg = null) {
     },
   };
 }
-
 app.get('/', (_req, res) => res.redirect('/configure'));
 app.get('/manifest.json', (_req, res) => res.json(getManifest(false)));
 app.get('/:config/manifest.json', (req, res) => {
@@ -1438,7 +1011,6 @@ app.post('/api/profiles', async (req, res) => {
     });
   }
 });
-
 app.post('/api/auth', async (req, res) => {
   const { serverUrl, username, password, profileId, pin, addonName } = req.body || {};
   if (!serverUrl || !username) {
@@ -1555,6 +1127,7 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
     `[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`
   );
 
+
   const streams = [];
 
   for (const item of matches) {
@@ -1571,7 +1144,6 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
 
   return streams;
 }
-
 app.get('/:config/stream/:type/:id.json', async (req, res) => {
   const { config, type, id } = req.params;
   const cfg = decodeConfig(config);
@@ -1618,6 +1190,9 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
 });
 
 async function refreshDirectDownloadTarget(target) {
+  // Silo's direct-download link expiry limits when a NEW request may start;
+  // a transfer already accepted by Silo may continue beyond that time.
+  // Renew before subsequent Range requests need the link.
   if (!target.cfg || !target.fileId) return;
   if (target.expiresAt && target.expiresAt > Date.now() + 60000) return;
   if (target.refreshPromise) return target.refreshPromise;
@@ -1646,7 +1221,6 @@ async function refreshDirectDownloadTarget(target) {
     target.refreshPromise = null;
   }
 }
-
 app.get('/__media/:mediaKey', async (req, res) => {
   const target = mediaTargets.get(req.params.mediaKey);
   if (!target) {

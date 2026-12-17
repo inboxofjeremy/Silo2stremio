@@ -233,8 +233,8 @@ async function buildJellyfinStream(cfg, item, title, addonBaseUrl, season = null
   return {
     name: '\u200B',
     title: isEpisode
-      ? `${title || item.SeriesName || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`
-      : `${title || item.Name || 'Jellyfin'}\n${resolution} • ${cfg.addonName || 'Jellyfin'}`,
+      ? `${resolution}\n${title || item.SeriesName || 'Jellyfin'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg.addonName || 'Jellyfin'}`
+      : `${resolution}\n${title || item.Name || 'Jellyfin'}\n${cfg.addonName || 'Jellyfin'}`,
     url: `${addonBaseUrl}/__media/${mediaKey}`,
     behaviorHints: { notWebReady: false, bingeGroup: 'jellyfin-original' },
   };
@@ -997,13 +997,13 @@ console.log('[SiloBridge DEBUG] Stream display:', {
   itemTitle: item.title
 });
   return {
-name: '\u200B',
-  title: isEpisode
-    ? `${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
-    : `${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
-  url: `${addonBaseUrl}/__media/${mediaKey}`,
-  behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
-};
+    name: '\u200B',
+    title: isEpisode
+      ? `${version?.resolution || 'Original file'}\n${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
+      : `${version?.resolution || 'Original file'}\n${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
+    url: `${addonBaseUrl}/__media/${mediaKey}`,
+    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
+  };
 }
 
 

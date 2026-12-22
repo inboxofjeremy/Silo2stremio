@@ -1098,7 +1098,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     }
   }
 
-  console.log('[EPISODE-CHECK] ' + (cfg.addonName || 'Silo') + ' | metadata: ' + JSON.stringify({ title: meta?.epTitle || null, date: meta?.epReleased || null }) + ' | sample: ' + JSON.stringify(seasonResults.slice(0, 8).map((ep) => ({ keys: Object.keys(ep || {}), title: getSiloEpisodeTitle(ep), content_id: ep?.content_id || ep?.id || null, season: ep?.season_number ?? ep?.season ?? null, episode: getSiloEpisodeNumber(ep), tmdb: ep?.tmdb_id ?? ep?.tmdb ?? ep?.metadata?.tmdb_id ?? null, tvdb: ep?.tvdb_id ?? ep?.tvdb ?? ep?.metadata?.tvdb_id ?? null, imdb: ep?.imdb_id ?? ep?.imdb ?? ep?.metadata?.imdb_id ?? null, date: getSiloEpisodeDate(ep) }))));
+  console.log('[EPISODE-CHECK] ' + (cfg.addonName || 'Silo') + ' | metadata: ' + JSON.stringify({ title: meta?.epTitle || null, date: meta?.epReleased || null }) + ' | sample: ' + JSON.stringify(seasonResults.slice(0, 8).map((ep) => ({ keys: Object.keys(ep || {}), title: getSiloEpisodeTitle(ep), content_id: ep?.content_id || ep?.id || null, season: ep?.season_number ?? ep?.season ?? null, episode: getSiloEpisodeNumber(ep), episode_number_end: ep?.episode_number_end ?? null, spanned_episodes: ep?.spanned_episodes ?? null, files_count: Array.isArray(ep?.files) ? ep.files.length : null, tmdb: ep?.tmdb_id ?? ep?.tmdb ?? ep?.metadata?.tmdb_id ?? null, tvdb: ep?.tvdb_id ?? ep?.tvdb ?? ep?.metadata?.tvdb_id ?? null, imdb: ep?.imdb_id ?? ep?.imdb ?? ep?.metadata?.imdb_id ?? null, date: getSiloEpisodeDate(ep) }))));
   
   console.log('[SiloBridge DIAGNOSTIC] Episode matching inputs:', {
     seriesContentId,

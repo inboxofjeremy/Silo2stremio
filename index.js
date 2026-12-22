@@ -1424,11 +1424,33 @@ app.post('/api/jellyfin/auth', async (req, res) => {
 async function computeStreams(cfg, type, id, addonBaseUrl) {
   if (cfg?.type === 'jellyfin') return computeJellyfinStreams(cfg, type, id, addonBaseUrl);
   const parsed = parseStremioId(id);
+  console.log('[SiloBridge DIAGNOSTIC] Incoming stream request:', {
+    rawId: id,
+    type,
+    parsedProvider: parsed?.provider || null,
+    parsedId: parsed?.id || null,
+    season: parsed?.season ?? null,
+    episode: parsed?.episode ?? null,
+    parsedSuccessfully: Boolean(parsed),
+  });
   if (!parsed) return [];
 
   const itemType = type === 'movie' ? 'movie' : 'series';
   const { matches: foundItems, candidates, method } =
     await searchSiloV2(cfg, itemType, parsed);
+  console.log('[SiloBridge DIAGNOSTIC] Series/movie search completed:', {
+    type,
+    itemType,
+    rawId: id,
+    season: parsed.season ?? null,
+    episode: parsed.episode ?? null,
+    foundItemCount: foundItems.length,
+    foundItems: foundItems.slice(0, 10).map((item) => ({
+      title: item.title || null,
+      content_id: item.content_id || null,
+    })),
+    method,
+  });
 
   let matches = [];
   let displaySeriesTitle = foundItems[0]?.title || '';

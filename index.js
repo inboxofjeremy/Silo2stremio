@@ -338,13 +338,32 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       continue;
     }
 
-    // A valid MediaSourceId is required to build a Jellyfin playback URL.
-    const validMediaSources = mediaSources.filter((source) =>
-      source && typeof source.Id === 'string' && source.Id.trim().length > 0
-    );
+    // Metadata-only library entries can still be returned by /Items and may
+    // even produce a MediaSourceId. Require an actual file path AND a video
+    // stream in PlaybackInfo before exposing a Stremio stream card.
+    const validMediaSources = mediaSources.filter((source) => {
+      const hasSourceId = typeof source?.Id === 'string' && source.Id.trim().length > 0;
+      const hasFilePath = typeof source?.Path === 'string' && source.Path.trim().length > 0;
+      const hasVideoStream = Array.isArray(source?.MediaStreams) &&
+        source.MediaStreams.some((mediaStream) =>
+          String(mediaStream?.Type || '').toLowerCase() === 'video'
+        );
+      return hasSourceId && hasFilePath && hasVideoStream;
+    });
 
     if (!validMediaSources.length) {
-      console.log('[Jellyfin] Skipping item with no valid playback media sources:', item.Id);
+      console.log('[Jellyfin] Skipping item without a real video file source:', {
+        itemId: item.Id,
+        mediaSourceCount: mediaSources.length,
+        sources: mediaSources.map((source) => ({
+          hasId: Boolean(source?.Id),
+          hasPath: Boolean(source?.Path),
+          hasVideoStream: Array.isArray(source?.MediaStreams) &&
+            source.MediaStreams.some((mediaStream) =>
+              String(mediaStream?.Type || '').toLowerCase() === 'video'
+            ),
+        })),
+      });
       continue;
     }
 

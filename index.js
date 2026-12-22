@@ -616,7 +616,56 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
   return list;
 }
 
-async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
+const kidsCatalogCache = new Map();
+const KIDS_TV_CATALOG_URL = 'https://inboxofjeremy.github.io/Kidsmovies/catalog/series/kids_tv.json';
+
+async function resolveKidsCatalogMetadata(parsed, itemType) {
+  if (itemType !== 'series') return null;
+
+  const cacheKey = 'kids-tv-catalog';
+  let metas = kidsCatalogCache.get(cacheKey);
+  if (!metas || metas.expiresAt <= Date.now()) {
+    try {
+      const response = await axios.get(KIDS_TV_CATALOG_URL, { timeout: 8000 });
+      metas = {
+        items: Array.isArray(response.data?.metas) ? response.data.metas : [],
+        expiresAt: Date.now() + 30 * 60 * 1000,
+      };
+      kidsCatalogCache.set(cacheKey, metas);
+    } catch (err) {
+      console.warn('[SiloBridge DIAGNOSTIC] Kids TV catalog metadata fallback failed:', {
+        status: err.response?.status,
+        error: err.message,
+      });
+      return null;
+    }
+  }
+
+  const requestedId = String(parsed.id || '').replace(/^tt/i, '');
+  const item = metas.items.find((entry) => {
+    if (parsed.provider === 'imdb') {
+      return [entry.id, entry.imdb_id, entry.imdb]
+        .some((value) => String(value || '').replace(/^tt/i, '') === requestedId);
+    }
+    if (parsed.provider === 'tmdb') return String(entry.tmdb_id || '') === requestedId;
+    if (parsed.provider === 'tvdb') return String(entry.tvdb_id || '') === requestedId;
+    return false;
+  });
+
+  if (!item?.name) return null;
+
+  return {
+    title: item.name,
+    year: item.releaseInfo ? Number(String(item.releaseInfo).slice(0, 4)) || null : null,
+    candidates: [
+      item.imdb_id || item.imdb ? { provider: 'imdb', id: String(item.imdb_id || item.imdb) } : null,
+      item.tmdb_id ? { provider: 'tmdb', id: String(item.tmdb_id) } : null,
+      item.tvdb_id ? { provider: 'tvdb', id: String(item.tvdb_id) } : null,
+    ].filter(Boolean),
+  };
+}
+
+async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType, catalogMeta = null) {
   // Prefer Cinemeta, as before. A Cinemeta miss must not prevent an ID-based
   // Silo search when TMDB or TVDB identifiers are already available.
   const imdbCand = candidates.find((c) => c.provider === 'imdb');
@@ -633,6 +682,15 @@ async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
 
   if (info?.name) {
     return { title: info.name, year: info.year || null, source: 'Cinemeta' };
+  }
+
+  if (catalogMeta?.title) {
+    console.log('[SiloBridge DIAGNOSTIC] Series title resolved through Kids TV catalog:', {
+      title: catalogMeta.title,
+      matchedBy: `${parsed.provider}:${parsed.id}`,
+      catalogCandidates: catalogMeta.candidates,
+    });
+    return { title: catalogMeta.title, year: catalogMeta.year || null, source: 'Kids TV catalog' };
   }
 
   console.warn('[SiloBridge DIAGNOSTIC] Cinemeta title unavailable; trying metadata fallback.', {
@@ -745,6 +803,16 @@ async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
 
 async function searchSiloV2(cfg, itemType, parsed) {
   const candidates = await resolveEquivalentIds(parsed, itemType, cfg);
+  const catalogMeta = await resolveKidsCatalogMetadata(parsed, itemType);
+  if (catalogMeta?.candidates) {
+    for (const candidate of catalogMeta.candidates) {
+      if (!candidates.some((existing) =>
+        existing.provider === candidate.provider && String(existing.id) === String(candidate.id)
+      )) {
+        candidates.push(candidate);
+      }
+    }
+  }
 
   console.log('[SiloBridge DIAGNOSTIC] Series lookup:', {
     requestedId: `${parsed.provider}:${parsed.id}`,
@@ -752,7 +820,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
     resolvedCandidates: candidates,
   });
 
-  const resolved = await resolveSiloSearchTitle(cfg, parsed, candidates, itemType);
+  const resolved = await resolveSiloSearchTitle(cfg, parsed, candidates, itemType, catalogMeta);
   const title = resolved.title;
   const session = await getValidSession(cfg, false);
 

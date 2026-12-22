@@ -1112,6 +1112,36 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
   let matched = requestedIds
     ? seasonResults.filter((ep) => episodeMatchesExternalIds(ep, requestedIds))
     : [];
+
+  // Silo can store a two-part episode as one playable parent record. In that
+  // case the requested episode is represented in spanned_episodes, not by the
+  // parent's external IDs. Only accept it when season, episode number, title,
+  // and air date all agree with the requested metadata.
+  if (!matched.length) {
+    const requestedTitle = normalizeTitle(meta?.epTitle);
+    const requestedDate = normalizeEpisodeDate(meta?.epReleased);
+    const requestedSeason = Number(targetSeason);
+    const requestedNumber = Number(targetEpisode);
+    if (requestedTitle && requestedDate && Number.isFinite(requestedSeason) && Number.isFinite(requestedNumber)) {
+      const spanMatches = seasonResults.filter((ep) => {
+        const parentSeason = Number(ep?.season_number ?? ep?.season);
+        const parentDate = normalizeEpisodeDate(getSiloEpisodeDate(ep));
+        if (parentSeason !== requestedSeason || parentDate !== requestedDate) return false;
+        const spans = Array.isArray(ep?.spanned_episodes) ? ep.spanned_episodes : [];
+        return spans.some((span) =>
+          Number(span?.episode_number) === requestedNumber &&
+          normalizeTitle(span?.title || span?.name) === requestedTitle
+        );
+      });
+      if (spanMatches.length === 1) {
+        matched = spanMatches;
+        console.log('[SiloBridge DEBUG] Episode match method: exact spanned episode number + title + air date');
+      } else if (spanMatches.length > 1) {
+        console.warn('[SiloBridge DEBUG] Spanned episode match was ambiguous; refusing to choose:', spanMatches.length);
+      }
+    }
+  }
+
   console.log('[SiloBridge DIAGNOSTIC] Exact episode ID match result:', {
     matchedCount: matched.length,
     sampleLibraryEpisodes: matched.length ? [] : seasonResults.slice(0, 12).map((ep) => ({

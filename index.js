@@ -1051,14 +1051,17 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     })),
   });
 
+  console.log(`[EPISODES] ${cfg.addonName || 'Silo'} | series ${seriesContentId} | requested S${targetSeason}E${targetEpisode} | seasons: ${seasons.map((season) => season.season_number ?? season.number ?? '?').join(', ') || 'none'}`);
+
   // Search every Silo season because Silo and Stremio may number seasons differently.
   for (let i = 0; i < seasons.length; i += 5) {
     const batch = seasons.slice(i, i + 5);
     const batchResults = await Promise.all(
       batch.map(async (season) => {
+        const seasonNumber = season.season_number ?? season.number;
         const path = SILO_V2_ROUTES.seriesEpisodesPath
           .replace('{seriesId}', encodeURIComponent(seriesContentId))
-          .replace('{seasonNumber}', encodeURIComponent(String(season.season_number)));
+          .replace('{seasonNumber}', encodeURIComponent(String(seasonNumber)));
         try {
           return await siloV2Get(cfg, path);
         } catch (err) {
@@ -1193,6 +1196,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     }
   }
 
+  console.log(`[EPISODES] ${cfg.addonName || 'Silo'} | requested S${targetSeason}E${targetEpisode} | episode records: ${seasonResults.length} | matched: ${matched.length} | playable records: ${hydrated.length} | requested IDs: ${requestedIds ? JSON.stringify(requestedIds) : 'none'}`);
   return { episodes: hydrated, session: activeSession };
 }
 

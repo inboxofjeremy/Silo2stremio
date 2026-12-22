@@ -841,6 +841,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
   });
 
   if (!title) {
+    console.log(`[LOOKUP] ${cfg.addonName || 'Silo'} | no title resolved | candidates: ${candidates.map((c) => `${c.provider}:${c.id}`).join(', ') || 'none'}`);
     console.warn('[SiloBridge DIAGNOSTIC] Search skipped: no title could be resolved.', {
       requestedId: `${parsed.provider}:${parsed.id}`,
       candidates,
@@ -870,6 +871,7 @@ async function searchSiloV2(cfg, itemType, parsed) {
 
   // Preserve strict external-ID matching. Do not accept a title-only match.
   const idMatches = items.filter((item) => Boolean(matchAnyCandidateId(item, candidates)));
+  console.log(`[LOOKUP] ${cfg.addonName || 'Silo'} | "${title}" | candidates: ${candidates.map((c) => `${c.provider}:${c.id}`).join(', ') || 'none'} | Silo results: ${items.length} | ID matches: ${idMatches.length}`);
   const normTarget = normalizeTitle(title);
   const exactTitle = idMatches.filter((item) => normalizeTitle(item.title) === normTarget);
   const chosen = exactTitle.length > 0 ? exactTitle : idMatches;

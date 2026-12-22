@@ -280,14 +280,18 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     limit: 50,
   });
   const items = Array.isArray(search?.Items) ? search.Items : [];
-  const idMatches = items.filter((item) => jellyfinProviderMatch(item, candidates));
-  const exactTitle = items.filter((item) =>
-    normalizeTitle(item.Name) === normalizeTitle(meta.name) &&
-    (!meta.year || !item.ProductionYear || Number(item.ProductionYear) === Number(meta.year))
-  );
-  const shows = idMatches.length ? idMatches : exactTitle;
+  // Only accept an exact external-provider ID match. Jellyfin's searchTerm
+  // can return similarly named items, so falling back to a title match can
+  // create false stream cards for media that is not actually in this library.
+  const shows = items.filter((item) => jellyfinProviderMatch(item, candidates));
   if (!shows.length) {
-    console.log(`[Jellyfin] No ${itemType} match for ${meta.name} (${id})`);
+    console.log('[Jellyfin] No exact provider-ID match; refusing title-only fallback:', {
+      itemType,
+      requestedTitle: meta.name,
+      requestedId: id,
+      candidates,
+      searchResults: items.length,
+    });
     return [];
   }
   let playable = [];

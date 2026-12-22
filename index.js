@@ -337,12 +337,17 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     }
 
     if (!mediaSources.length) {
-      mediaSources = Array.isArray(item.MediaSources) && item.MediaSources.length
-        ? item.MediaSources
-        : [null];
+      mediaSources = Array.isArray(item.MediaSources) ? item.MediaSources : [];
+    }
+
+    // Do not create a placeholder stream when Jellyfin has no playable media source.
+    if (!mediaSources.length) {
+      console.log('[Jellyfin] Skipping item with no media sources:', item.Id);
+      continue;
     }
 
     for (const mediaSource of mediaSources) {
+      if (!mediaSource) continue;
       streams.push(await buildJellyfinStream(
         cfg,
         item,

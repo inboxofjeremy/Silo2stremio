@@ -14,7 +14,7 @@ app.use(express.json());
 const originalConsoleLog = console.log.bind(console);
 console.log = (...args) => {
   const label = String(args[0] || '');
-  if (/^\\[(?:SiloBridge|Jellyfin)(?: DIAGNOSTIC| DEBUG)\\]/.test(label)) return;
+  if (/^\[(?:SiloBridge|Jellyfin)(?: DIAGNOSTIC| DEBUG)\]/.test(label)) return;
   originalConsoleLog(...args);
 };
 

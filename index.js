@@ -1022,12 +1022,23 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     '{seriesId}',
     encodeURIComponent(seriesContentId)
   );
+  console.log('[SiloBridge DIAGNOSTIC] Fetching Silo seasons:', { seriesContentId, seasonsPath });
   const seasonsResult = await siloV2Get(cfg, seasonsPath);
   activeSession = seasonsResult.session || activeSession;
   const seasonsData = seasonsResult.data || {};
   const seasons = Array.isArray(seasonsData)
     ? seasonsData
     : (seasonsData.items || []);
+  console.log('[SiloBridge DIAGNOSTIC] Silo seasons response:', {
+    seriesContentId,
+    responseShape: Array.isArray(seasonsData) ? 'array' : typeof seasonsData,
+    seasonCount: seasons.length,
+    seasons: seasons.slice(0, 30).map((season) => ({
+      season_number: season.season_number ?? season.number ?? null,
+      title: season.title || season.name || null,
+      content_id: season.content_id || season.id || null,
+    })),
+  });
 
   // Search every Silo season because Silo and Stremio may number seasons differently.
   for (let i = 0; i < seasons.length; i += 5) {
@@ -1057,12 +1068,46 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       const data = seasonResult.data || {};
       const episodes = Array.isArray(data) ? data : (data.items || []);
       seasonResults.push(...episodes);
+      console.log('[SiloBridge DIAGNOSTIC] Silo season episodes response:', {
+        seasonCount: episodes.length,
+        sample: episodes.slice(0, 3).map((ep) => ({
+          title: getSiloEpisodeTitle(ep),
+          content_id: ep.content_id || ep.id || null,
+          season_number: ep.season_number ?? ep.season ?? null,
+          episode_number: getSiloEpisodeNumber(ep),
+          imdb_id: ep.imdb_id || ep.imdb || null,
+          tmdb_id: ep.tmdb_id || ep.tmdb || null,
+          tvdb_id: ep.tvdb_id || ep.tvdb || null,
+          air_date: getSiloEpisodeDate(ep) || null,
+        })),
+      });
     }
   }
 
+  console.log('[SiloBridge DIAGNOSTIC] Episode matching inputs:', {
+    seriesContentId,
+    targetSeason,
+    targetEpisode,
+    totalEpisodesFound: seasonResults.length,
+    requestedIds,
+    requestedEpisodeTitle: meta?.epTitle || null,
+    requestedEpisodeDate: meta?.epReleased || null,
+  });
   let matched = requestedIds
     ? seasonResults.filter((ep) => episodeMatchesExternalIds(ep, requestedIds))
     : [];
+  console.log('[SiloBridge DIAGNOSTIC] Exact episode ID match result:', {
+    matchedCount: matched.length,
+    sampleLibraryEpisodes: matched.length ? [] : seasonResults.slice(0, 12).map((ep) => ({
+      title: getSiloEpisodeTitle(ep),
+      content_id: ep.content_id || ep.id || null,
+      episode_number: getSiloEpisodeNumber(ep),
+      imdb_id: ep.imdb_id || ep.imdb || null,
+      tmdb_id: ep.tmdb_id || ep.tmdb || null,
+      tvdb_id: ep.tvdb_id || ep.tvdb || null,
+      air_date: getSiloEpisodeDate(ep) || null,
+    })),
+  });
 
   if (matched.length) {
     console.log('[SiloBridge DEBUG] Episode match method: exact external ID');

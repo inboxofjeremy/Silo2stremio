@@ -9,6 +9,15 @@ const PORT = Number(process.env.PORT) || 7000;
 app.use(cors());
 app.use(express.json());
 
+// Keep Railway logs readable: hide verbose diagnostic dumps.
+// A single concise [STREAM] line is emitted for each completed lookup.
+const originalConsoleLog = console.log.bind(console);
+console.log = (...args) => {
+  const label = String(args[0] || '');
+  if (/^\\[(?:SiloBridge|Jellyfin)(?: DIAGNOSTIC| DEBUG)\\]/.test(label)) return;
+  originalConsoleLog(...args);
+};
+
 // Silo API v2 routes verified against the supplied OpenAPI document.
 const SILO_V2_ROUTES = {
   loginPath: '/api/v2/auth/login',
@@ -1422,7 +1431,11 @@ app.post('/api/jellyfin/auth', async (req, res) => {
 });
 
 async function computeStreams(cfg, type, id, addonBaseUrl) {
-  if (cfg?.type === 'jellyfin') return computeJellyfinStreams(cfg, type, id, addonBaseUrl);
+  if (cfg?.type === 'jellyfin') {
+    const streams = await computeJellyfinStreams(cfg, type, id, addonBaseUrl);
+    console.log(`[STREAM] ${cfg.addonName || 'Jellyfin'} | ${type} ${id} | ${streams.length} stream(s)`);
+    return streams;
+  }
   const parsed = parseStremioId(id);
   console.log('[SiloBridge DIAGNOSTIC] Incoming stream request:', {
     rawId: id,
@@ -1537,10 +1550,6 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
     }
   }
 
-  console.log(
-    `[SiloBridge v2] ${type} ${id} via [${method}] -> ${matches.length} item(s)`
-  );
-
   const streams = [];
   for (const item of matches) {
     streams.push(
@@ -1554,6 +1563,7 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
     );
   }
 
+  console.log(`[STREAM] ${cfg.addonName || 'Silo'} | ${type} ${id} | ${matches.length} matched item(s), ${streams.length} stream(s)`);
   return streams;
 }
 

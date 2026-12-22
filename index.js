@@ -308,46 +308,43 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   const streams = [];
 
   for (let item of playable) {
-    // PlaybackInfo returns the actual playable media versions, including
-    // each version's own MediaStreams and video dimensions.
+    // Jellyfin's PlaybackInfo endpoint is a POST endpoint. Its response
+    // contains the authoritative media-source IDs needed by /Videos/{id}/stream.
     let mediaSources = [];
     try {
-      const playbackInfo = await jellyfinGet(
-        cfg,
-        `/Items/${encodeURIComponent(item.Id)}/PlaybackInfo`,
-        { userId: cfg.userId }
+      const playbackResponse = await axios.post(
+        `${cfg.serverUrl}/Items/${encodeURIComponent(item.Id)}/PlaybackInfo`,
+        { UserId: cfg.userId },
+        {
+          params: { api_key: cfg.accessToken },
+          headers: jellyfinHeaders(cfg),
+          timeout: 20000,
+        }
       );
-      if (Array.isArray(playbackInfo?.MediaSources) && playbackInfo.MediaSources.length) {
+      const playbackInfo = playbackResponse.data;
+      if (Array.isArray(playbackInfo?.MediaSources)) {
         mediaSources = playbackInfo.MediaSources;
       }
     } catch (err) {
-      console.warn('[Jellyfin] Could not load playback media sources:', item.Id, err.message);
-    }
-
-    // Keep the previous item metadata as a fallback if PlaybackInfo is unavailable.
-    if (!mediaSources.length && (!Array.isArray(item.MediaSources) || !item.MediaSources.length)) {
-      try {
-        item = await jellyfinGet(cfg, `/Items/${encodeURIComponent(item.Id)}`, {
-          userId: cfg.userId,
-          fields: 'MediaSources,MediaStreams,ProviderIds',
-        });
-      } catch (err) {
-        console.warn('[Jellyfin] Could not load media details:', item.Id, err.message);
-      }
-    }
-
-    if (!mediaSources.length) {
-      mediaSources = Array.isArray(item.MediaSources) ? item.MediaSources : [];
-    }
-
-    // Do not create a placeholder stream when Jellyfin has no playable media source.
-    if (!mediaSources.length) {
-      console.log('[Jellyfin] Skipping item with no media sources:', item.Id);
+      console.warn('[Jellyfin] PlaybackInfo POST failed; skipping item rather than creating an unverified stream:', {
+        itemId: item.Id,
+        status: err.response?.status,
+        error: err.response?.data || err.message,
+      });
       continue;
     }
 
-    for (const mediaSource of mediaSources) {
-      if (!mediaSource) continue;
+    // A valid MediaSourceId is required to build a Jellyfin playback URL.
+    const validMediaSources = mediaSources.filter((source) =>
+      source && typeof source.Id === 'string' && source.Id.trim().length > 0
+    );
+
+    if (!validMediaSources.length) {
+      console.log('[Jellyfin] Skipping item with no valid playback media sources:', item.Id);
+      continue;
+    }
+
+    for (const mediaSource of validMediaSources) {
       streams.push(await buildJellyfinStream(
         cfg,
         item,

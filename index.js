@@ -338,6 +338,36 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       continue;
     }
 
+    // Log the exact PlaybackInfo response characteristics so we can identify
+    // why Jellyfin is advertising a source for an item it cannot play.
+    console.log('[Jellyfin DIAGNOSTIC] PlaybackInfo item:', {
+      itemId: item.Id,
+      itemName: item.Name || null,
+      itemType: item.Type || null,
+      itemPath: item.Path || null,
+      mediaSourceCount: mediaSources.length,
+      mediaSources: mediaSources.map((source) => ({
+        id: source?.Id || null,
+        name: source?.Name || null,
+        path: source?.Path || null,
+        protocol: source?.Protocol || null,
+        type: source?.Type || null,
+        container: source?.Container || null,
+        isRemote: source?.IsRemote ?? null,
+        supportsDirectPlay: source?.SupportsDirectPlay ?? null,
+        supportsDirectStream: source?.SupportsDirectStream ?? null,
+        supportsTranscoding: source?.SupportsTranscoding ?? null,
+        mediaStreams: Array.isArray(source?.MediaStreams)
+          ? source.MediaStreams.map((stream) => ({
+              type: stream?.Type || null,
+              codec: stream?.Codec || null,
+              width: stream?.Width || null,
+              height: stream?.Height || null,
+            }))
+          : [],
+      })),
+    });
+
     // Metadata-only library entries can still be returned by /Items and may
     // even produce a MediaSourceId. Require an actual file path AND a video
     // stream in PlaybackInfo before exposing a Stremio stream card.

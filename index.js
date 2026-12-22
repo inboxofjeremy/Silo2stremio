@@ -640,6 +640,44 @@ async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
     candidates,
   });
 
+  // For movies, IMDb-to-TMDB resolution may already have supplied the exact
+  // TMDB ID even when Cinemeta has no metadata. Use that ID to recover the
+  // title instead of skipping the Silo search.
+  if (itemType === 'movie') {
+    const tmdbCand = candidates.find((c) => c.provider === 'tmdb');
+    const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
+
+    if (tmdbCand?.id && tmdbKey) {
+      try {
+        const response = await axios.get(
+          `https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbCand.id)}`,
+          { params: { api_key: tmdbKey }, timeout: 7000 }
+        );
+        const name = response.data?.title;
+        if (name) {
+          const year = response.data?.release_date
+            ? Number(String(response.data.release_date).slice(0, 4))
+            : null;
+          console.log('[SiloBridge DIAGNOSTIC] Movie title resolved through TMDB:', {
+            title: name, year, tmdb: tmdbCand.id,
+          });
+          return { title: name, year, source: 'TMDB' };
+        }
+      } catch (err) {
+        console.warn('[SiloBridge DIAGNOSTIC] TMDB movie title fallback failed:', {
+          tmdb: tmdbCand.id,
+          status: err.response?.status,
+          error: err.response?.data || err.message,
+        });
+      }
+    } else {
+      console.warn('[SiloBridge DIAGNOSTIC] TMDB movie title fallback unavailable:', {
+        hasTmdbId: Boolean(tmdbCand?.id),
+        hasApiKey: Boolean(tmdbKey),
+      });
+    }
+  }
+
   // Use the configured/environment TMDB key and the incoming TMDB series ID.
   if (itemType === 'series' && parsed.provider === 'tmdb') {
     const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
@@ -698,7 +736,7 @@ async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType) {
     }
   }
 
-  console.warn('[SiloBridge DIAGNOSTIC] All series title lookups failed:', {
+  console.warn('[SiloBridge DIAGNOSTIC] All title lookups failed:', {
     requestedId: `${parsed.provider}:${parsed.id}`,
     candidates,
   });

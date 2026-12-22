@@ -9,7 +9,7 @@ const PORT = Number(process.env.PORT) || 7000;
 app.use(cors());
 app.use(express.json());
 
-// Silo API v2 routes verified against the supplied OpenAPI ocument.
+// Silo API v2 routes verified against the supplied OpenAPI document.
 const SILO_V2_ROUTES = {
   loginPath: '/api/v2/auth/login',
   verifyPinPath: '/api/v2/profiles/{profileId}/verify-pin',

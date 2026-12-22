@@ -373,12 +373,18 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     // stream in PlaybackInfo before exposing a Stremio stream card.
     const validMediaSources = mediaSources.filter((source) => {
       const hasSourceId = typeof source?.Id === 'string' && source.Id.trim().length > 0;
+      const sourceName = String(source?.Name || '').trim().toLowerCase();
+      const sourcePath = String(source?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
+      const isNoStreamsPlaceholder =
+        sourceName === 'no streams found' ||
+        sourcePath === '/videos/no-streams' ||
+        sourcePath.endsWith('/videos/no-streams');
       const hasFilePath = typeof source?.Path === 'string' && source.Path.trim().length > 0;
       const hasVideoStream = Array.isArray(source?.MediaStreams) &&
         source.MediaStreams.some((mediaStream) =>
           String(mediaStream?.Type || '').toLowerCase() === 'video'
         );
-      return hasSourceId && hasFilePath && hasVideoStream;
+      return hasSourceId && hasFilePath && hasVideoStream && !isNoStreamsPlaceholder;
     });
 
     if (!validMediaSources.length) {

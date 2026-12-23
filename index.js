@@ -1603,6 +1603,13 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
     try {
       const addonBaseUrl = `${req.protocol}://${req.get('host')}`;
       const streams = await computeStreams(cfg, type, id, addonBaseUrl);
+      console.log('[STREAM RESPONSE] ' + (cfg.addonName || 'Silo') + ' | ' + type + ' ' + id + ' | HTTP payload streams: ' + streams.length + ' | cards: ' + JSON.stringify(streams.map((stream) => ({
+        name: stream?.name ?? null,
+        title: stream?.title ?? null,
+        hasUrl: Boolean(stream?.url),
+        urlHost: (() => { try { return new URL(stream.url).host; } catch { return null; } })(),
+        behaviorHints: stream?.behaviorHints || null,
+      }))));
       streamCache.set(cacheKey, { expiresAt: Date.now() + STREAM_CACHE_TTL_MS, streams });
       return streams;
     } catch (err) {

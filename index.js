@@ -1292,7 +1292,7 @@ console.log('[SiloBridge DEBUG] Stream display:', {
       ? `${version?.resolution || 'Original file'}\n${title || item.title || 'Silo'}\nSE${season} * EP${String(episode).padStart(2, '0')}\n${cfg?.addonName || 'Silo'}`
       : `${version?.resolution || 'Original file'}\n${title || item.title || 'Silo'}\n${cfg?.addonName || 'Silo'}`,
     url: `${addonBaseUrl}/__media/${mediaKey}`,
-    behaviorHints: { notWebReady: false, bingeGroup: 'silo-original' },
+    behaviorHints: { notWebReady: false, bingeGroup: 'silo-' + String(cfg?.addonName || 'default').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-original' },
   };
 }
 

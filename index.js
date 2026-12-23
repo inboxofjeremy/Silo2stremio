@@ -1580,6 +1580,7 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
 app.get('/:config/stream/:type/:id.json', async (req, res) => {
   const { config, type, id } = req.params;
   const cfg = decodeConfig(config);
+  console.log('[STREAM REQUEST] ' + (cfg?.addonName || 'Unknown') + ' | ' + type + ' ' + id + ' | config: ' + config.slice(0, 8));
   if (!cfg?.serverUrl || !cfg?.username || (cfg.type === 'jellyfin' && (!cfg.accessToken || !cfg.userId))) {
     return res.json({ streams: [] });
   }
@@ -1588,10 +1589,12 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
   const now = Date.now();
   const cached = streamCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
+    console.log('[STREAM CACHE HIT] ' + (cfg.addonName || 'Silo') + ' | ' + type + ' ' + id + ' | streams: ' + cached.streams.length);
     return res.json({ streams: cached.streams });
   }
 
   if (inflightLookups.has(cacheKey)) {
+    console.log('[STREAM IN-FLIGHT] ' + (cfg.addonName || 'Silo') + ' | ' + type + ' ' + id);
     try {
       return res.json({ streams: await inflightLookups.get(cacheKey) });
     } catch {

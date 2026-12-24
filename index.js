@@ -31,6 +31,8 @@ const SILO_V2_ROUTES = {
 
 const sessionCache = new Map();
 const epMetaCache = new Map();
+const episodeExternalIdCache = new Map();
+const siloSeasonEpisodeCache = new Map();
 const idMapCache = new Map();
 const streamCache = new Map();
 const inflightLookups = new Map();
@@ -791,6 +793,10 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
     return null;
   }
 
+  const cacheKey = `${tmdbSeries.id}::${targetSeason}::${targetEpisode}`;
+  const cached = episodeExternalIdCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.ids;
+
   try {
     const base = `https://api.themoviedb.org/3/tv/${encodeURIComponent(tmdbSeries.id)}/season/${encodeURIComponent(String(targetSeason))}/episode/${encodeURIComponent(String(targetEpisode))}`;
     const params = { api_key: tmdbKey };
@@ -810,7 +816,9 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
     const usable = Object.values(ids).some(Boolean);
 
     console.log('[SiloBridge DEBUG] Requested episode external IDs:', ids);
-    return usable ? ids : null;
+    const result = usable ? ids : null;
+    episodeExternalIdCache.set(cacheKey, { ids: result, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return result;
   } catch (err) {
     console.error(
       '[SiloBridge] TMDB episode external-ID lookup failed:',
@@ -890,10 +898,24 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     requestedIds,
   });
 
-  const result = await siloV2Get(cfg, episodesPath);
-  activeSession = result.session || activeSession;
-  const data = result.data || {};
-  const seasonEpisodes = Array.isArray(data) ? data : (data.items || []);
+  const seasonCacheKey = `${String(cfg.serverUrl || '').replace(/\\/+$/, '')}::${cfg.profileId || ''}::${seriesContentId}::${targetSeason}`;
+  const cachedSeason = siloSeasonEpisodeCache.get(seasonCacheKey);
+  let seasonEpisodes;
+  if (cachedSeason && cachedSeason.expiresAt > Date.now()) {
+    seasonEpisodes = cachedSeason.episodes;
+    console.log('[SiloBridge] Reused cached season episode records:', {
+      seriesContentId, targetSeason, records: seasonEpisodes.length,
+    });
+  } else {
+    const result = await siloV2Get(cfg, episodesPath);
+    activeSession = result.session || activeSession;
+    const data = result.data || {};
+    seasonEpisodes = Array.isArray(data) ? data : (data.items || []);
+    siloSeasonEpisodeCache.set(seasonCacheKey, {
+      episodes: seasonEpisodes,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+  }
 
   const requestedTitle = normalizeTitle(meta?.epTitle);
   const requestedDate = normalizeEpisodeDate(meta?.epReleased);

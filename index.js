@@ -30,7 +30,6 @@ const SILO_V2_ROUTES = {
 };
 
 const sessionCache = new Map();
-const metaCache = new Map();
 const epMetaCache = new Map();
 const idMapCache = new Map();
 const streamCache = new Map();
@@ -276,10 +275,9 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   if (!parsed) return [];
   const itemType = type === 'movie' ? 'Movie' : 'Series';
   const candidates = await resolveEquivalentIds(parsed, type === 'movie' ? 'movie' : 'series', cfg);
-  const imdb = candidates.find((candidate) => candidate.provider === 'imdb');
-  const lookupId = imdb?.id || (parsed.provider === 'imdb' ? parsed.id : `${parsed.provider}:${parsed.id}`);
-  const meta = await resolveCinemetaInfo(type === 'movie' ? 'movie' : 'series', lookupId, parsed.season, parsed.episode);
-  if (!meta?.name) return [];
+  const resolvedMeta = await resolveSiloSearchTitle(cfg, parsed, candidates, type === 'movie' ? 'movie' : 'series');
+  if (!resolvedMeta?.title) return [];
+  const meta = { name: resolvedMeta.title };
   const search = await jellyfinGet(cfg, '/Items', {
     userId: cfg.userId,
     searchTerm: meta.name,
@@ -465,79 +463,37 @@ function matchAnyCandidateId(item, candidates) {
   return candidates.find((c) => matchCatalogItemId(item, c.provider, c.id)) || null;
 }
 
-async function resolveCinemetaInfo(type, baseId, season = null, episode = null) {
-  const key = `${type}:${baseId}:${season || ''}:${episode || ''}`;
-  if (metaCache.has(key)) return metaCache.get(key);
 
-  try {
-    const res = await axios.get(
-      `https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(baseId)}.json`,
-      { timeout: 6000 }
-    );
-    const meta = res.data?.meta;
-    if (meta?.name) {
-      let epTitle = null;
-      let epReleased = null;
-      if (type === 'series' && Array.isArray(meta.videos) && season !== null && episode !== null) {
-        const video = meta.videos.find(
-          (v) => Number(v.season) === Number(season) && Number(v.episode) === Number(episode)
-        );
-        if (video) {
-          epTitle = video.name || video.title || null;
-          epReleased = video.released ? String(video.released).slice(0, 10) : null;
-        }
-      }
-      const info = {
-        name: meta.name,
-        year: meta.releaseInfo ? parseInt(String(meta.releaseInfo).slice(0, 4), 10) : null,
-        imdb_id: meta.imdb_id || (baseId.startsWith('tt') ? baseId : null),
-        epTitle,
-        epReleased,
-      };
-      metaCache.set(key, info);
-      return info;
-    }
-  } catch {
-    // Ignore Cinemeta miss
-  }
-  return null;
-}
-async function resolveEpisodeMetadata(candidates, targetSeason, targetEpisode) {
-  const imdbCand = candidates.find((c) => c.provider === 'imdb');
-  const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
-  const cacheKey = `${imdbCand?.id || ''}|${tvdbCand?.id || ''}|${targetSeason}|${targetEpisode}`;
+
+async function resolveEpisodeMetadata(cfg, candidates, targetSeason, targetEpisode) {
+  const tmdbCand = (candidates || []).find((c) => c.provider === 'tmdb');
+  const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
+  const cacheKey = `${tmdbCand?.id || ''}|${targetSeason}|${targetEpisode}`;
   if (epMetaCache.has(cacheKey)) return epMetaCache.get(cacheKey);
-
-  let epTitle = null;
-  let epReleased = null;
-
-  if (imdbCand?.id) {
-    const cine = await resolveCinemetaInfo('series', imdbCand.id, targetSeason, targetEpisode);
-    epTitle = cine?.epTitle || null;
-    epReleased = cine?.epReleased || null;
+  let result = { epTitle: null, epReleased: null };
+  if (!tmdbCand?.id || !tmdbKey) {
+    console.warn('[SiloBridge DIAGNOSTIC] TMDB episode metadata unavailable:', {
+      hasTmdbSeriesId: Boolean(tmdbCand?.id), hasApiKey: Boolean(tmdbKey),
+      season: targetSeason, episode: targetEpisode,
+    });
+    epMetaCache.set(cacheKey, result);
+    return result;
   }
-
-  // Fill whichever metadata field Cinemeta did not provide.
-  if ((!epTitle || !epReleased) && (imdbCand?.id || tvdbCand?.id)) {
-    try {
-      const lookupUrl = imdbCand?.id
-        ? `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbCand.id)}`
-        : `https://api.tvmaze.com/lookup/shows?thetvdb=${encodeURIComponent(tvdbCand.id)}`;
-      const showRes = await axios.get(lookupUrl, { timeout: 6000 });
-      if (showRes.data?.id) {
-        const epRes = await axios.get(
-          `https://api.tvmaze.com/shows/${showRes.data.id}/episodebynumber?season=${Number(targetSeason)}&number=${Number(targetEpisode)}`,
-          { timeout: 6000 }
-        );
-        epTitle = epTitle || epRes.data?.name || null;
-        epReleased = epReleased || (epRes.data?.airdate ? String(epRes.data.airdate).slice(0, 10) : null);
-      }
-    } catch {
-      // Ignore TVMaze miss
-    }
+  try {
+    const url = `https://api.themoviedb.org/3/tv/${encodeURIComponent(tmdbCand.id)}/season/${encodeURIComponent(String(targetSeason))}/episode/${encodeURIComponent(String(targetEpisode))}`;
+    const response = await axios.get(url, { params: { api_key: tmdbKey }, timeout: 7000 });
+    const episode = response.data || {};
+    result = { epTitle: episode.name || null, epReleased: normalizeEpisodeDate(episode.air_date) };
+    console.log('[SiloBridge DIAGNOSTIC] Episode metadata resolved through TMDB:', {
+      tmdbSeriesId: tmdbCand.id, season: targetSeason, episode: targetEpisode,
+      title: result.epTitle, airDate: result.epReleased, episodeId: episode.id || null,
+    });
+  } catch (err) {
+    console.warn('[SiloBridge DIAGNOSTIC] TMDB episode metadata lookup failed:', {
+      tmdbSeriesId: tmdbCand.id, season: targetSeason, episode: targetEpisode,
+      status: err.response?.status, error: err.response?.data || err.message,
+    });
   }
-
-  const result = { epTitle, epReleased };
   epMetaCache.set(cacheKey, result);
   return result;
 }
@@ -548,7 +504,6 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
   if (idMapCache.has(cacheKey)) return idMapCache.get(cacheKey);
 
   const found = new Map([[`${incoming.provider}:${incoming.id}`, incoming]]);
-  const stremioType = itemType === 'movie' ? 'movie' : 'series';
   const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
 
   if (parsed.provider === 'tmdb' && tmdbKey) {
@@ -570,8 +525,6 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
     }
   }
 
-  // IMDb requests need the reverse lookup as well. Cinemeta commonly returns
-  // the IMDb ID but not the TMDB ID, which prevents exact TMDB episode lookup.
   if (parsed.provider === 'imdb' && tmdbKey) {
     try {
       const res = await axios.get(
@@ -601,22 +554,6 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
         status: err.response?.status,
         error: err.response?.data || err.message,
       });
-    }
-  }
-
-  if (parsed.provider === 'imdb' || parsed.provider === 'tmdb') {
-    const metaId = parsed.provider === 'imdb' ? parsed.id : `tmdb:${parsed.id}`;
-    try {
-      const res = await axios.get(
-        `https://v3-cinemeta.strem.io/meta/${stremioType}/${encodeURIComponent(metaId)}.json`,
-        { timeout: 5000 }
-      );
-      const imdbId = res.data?.meta?.imdb_id;
-      if (imdbId && String(imdbId).startsWith('tt')) {
-        found.set(`imdb:${imdbId}`, { provider: 'imdb', id: String(imdbId) });
-      }
-    } catch {
-      // Ignore Cinemeta error
     }
   }
 
@@ -675,137 +612,48 @@ async function resolveKidsCatalogMetadata(parsed, itemType) {
 }
 
 async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType, catalogMeta = null) {
-  // Prefer Cinemeta, as before. A Cinemeta miss must not prevent an ID-based
-  // Silo search when TMDB or TVDB identifiers are already available.
-  const imdbCand = candidates.find((c) => c.provider === 'imdb');
-  const baseId = parsed.provider === 'imdb'
-    ? parsed.id
-    : imdbCand?.id || `${parsed.provider}:${parsed.id}`;
-
-  const info = await resolveCinemetaInfo(
-    itemType === 'movie' ? 'movie' : 'series',
-    baseId,
-    parsed.season,
-    parsed.episode
-  );
-
-  if (info?.name) {
-    return { title: info.name, year: info.year || null, source: 'Cinemeta' };
-  }
-
-  if (catalogMeta?.title) {
-    console.log('[SiloBridge DIAGNOSTIC] Series title resolved through Kids TV catalog:', {
-      title: catalogMeta.title,
-      matchedBy: `${parsed.provider}:${parsed.id}`,
-      catalogCandidates: catalogMeta.candidates,
-    });
-    return { title: catalogMeta.title, year: catalogMeta.year || null, source: 'Kids TV catalog' };
-  }
-
-  console.warn('[SiloBridge DIAGNOSTIC] Cinemeta title unavailable; trying metadata fallback.', {
-    requestedId: `${parsed.provider}:${parsed.id}`,
-    candidates,
-  });
-
-  // For movies, IMDb-to-TMDB resolution may already have supplied the exact
-  // TMDB ID even when Cinemeta has no metadata. Use that ID to recover the
-  // title instead of skipping the Silo search.
-  if (itemType === 'movie') {
-    const tmdbCand = candidates.find((c) => c.provider === 'tmdb');
-    const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
-
-    if (tmdbCand?.id && tmdbKey) {
-      try {
-        const response = await axios.get(
-          `https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbCand.id)}`,
-          { params: { api_key: tmdbKey }, timeout: 7000 }
-        );
-        const name = response.data?.title;
-        if (name) {
-          const year = response.data?.release_date
-            ? Number(String(response.data.release_date).slice(0, 4))
-            : null;
-          console.log('[SiloBridge DIAGNOSTIC] Movie title resolved through TMDB:', {
-            title: name, year, tmdb: tmdbCand.id,
-          });
-          return { title: name, year, source: 'TMDB' };
-        }
-      } catch (err) {
-        console.warn('[SiloBridge DIAGNOSTIC] TMDB movie title fallback failed:', {
-          tmdb: tmdbCand.id,
-          status: err.response?.status,
-          error: err.response?.data || err.message,
-        });
-      }
-    } else {
-      console.warn('[SiloBridge DIAGNOSTIC] TMDB movie title fallback unavailable:', {
-        hasTmdbId: Boolean(tmdbCand?.id),
-        hasApiKey: Boolean(tmdbKey),
+  const tmdbCand = candidates.find((c) => c.provider === 'tmdb');
+  const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
+  if (tmdbCand?.id && tmdbKey) {
+    try {
+      const endpoint = itemType === 'movie' ? 'movie' : 'tv';
+      const response = await axios.get(`https://api.themoviedb.org/3/${endpoint}/${encodeURIComponent(tmdbCand.id)}`, {
+        params: { api_key: tmdbKey }, timeout: 7000,
+      });
+      const title = itemType === 'movie' ? response.data?.title : response.data?.name;
+      const date = itemType === 'movie' ? response.data?.release_date : response.data?.first_air_date;
+      if (title) return { title, year: date ? Number(String(date).slice(0, 4)) : null, source: 'TMDB' };
+    } catch (err) {
+      console.warn('[SiloBridge DIAGNOSTIC] TMDB title lookup failed:', {
+        tmdb: tmdbCand.id, status: err.response?.status, error: err.response?.data || err.message,
       });
     }
   }
+  if (catalogMeta?.title) return { title: catalogMeta.title, year: catalogMeta.year || null, source: 'Kids TV catalog' };
 
-  // Use the configured/environment TMDB key and the incoming TMDB series ID.
-  if (itemType === 'series' && parsed.provider === 'tmdb') {
-    const tmdbKey = (cfg?.tmdbApiKey || process.env.TMDB_API_KEY || '').trim();
-    if (tmdbKey) {
-      try {
-        const response = await axios.get(
-          `https://api.themoviedb.org/3/tv/${encodeURIComponent(parsed.id)}`,
-          { params: { api_key: tmdbKey }, timeout: 7000 }
-        );
-        const name = response.data?.name;
-        if (name) {
-          const year = response.data?.first_air_date
-            ? Number(String(response.data.first_air_date).slice(0, 4))
-            : null;
-          console.log('[SiloBridge DIAGNOSTIC] Series title resolved through TMDB:', {
-            title: name, year,
-          });
-          return { title: name, year, source: 'TMDB' };
-        }
-      } catch (err) {
-        console.warn('[SiloBridge DIAGNOSTIC] TMDB title fallback failed:', {
-          status: err.response?.status,
-          error: err.response?.data || err.message,
-        });
-      }
-    } else {
-      console.warn('[SiloBridge DIAGNOSTIC] TMDB title fallback unavailable: TMDB_API_KEY is not configured.');
-    }
-  }
-
-  // TVMaze can resolve the show title directly from the known TVDB ID.
-  if (itemType === 'series') {
+  // TVMaze is retained only for show-title lookup when the request has no TMDB ID.
+  // Episode titles and air dates are always resolved from TMDB.
+  if (itemType === 'series' && !tmdbCand?.id) {
     const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
     if (tvdbCand?.id) {
       try {
         const response = await axios.get('https://api.tvmaze.com/lookup/shows', {
-          params: { thetvdb: tvdbCand.id },
-          timeout: 7000,
+          params: { thetvdb: tvdbCand.id }, timeout: 7000,
         });
-        const name = response.data?.name;
-        if (name) {
-          const year = response.data?.premiered
-            ? Number(String(response.data.premiered).slice(0, 4))
-            : null;
-          console.log('[SiloBridge DIAGNOSTIC] Series title resolved through TVMaze:', {
-            title: name, year, tvdb: tvdbCand.id,
-          });
-          return { title: name, year, source: 'TVMaze' };
-        }
+        if (response.data?.name) return {
+          title: response.data.name,
+          year: response.data?.premiered ? Number(String(response.data.premiered).slice(0, 4)) : null,
+          source: 'TVMaze title fallback',
+        };
       } catch (err) {
-        console.warn('[SiloBridge DIAGNOSTIC] TVMaze title fallback failed:', {
-          status: err.response?.status,
-          error: err.response?.data || err.message,
+        console.warn('[SiloBridge DIAGNOSTIC] TVDB title fallback failed:', {
+          status: err.response?.status, error: err.response?.data || err.message,
         });
       }
     }
   }
-
-  console.warn('[SiloBridge DIAGNOSTIC] All title lookups failed:', {
-    requestedId: `${parsed.provider}:${parsed.id}`,
-    candidates,
+  console.warn('[SiloBridge DIAGNOSTIC] No TMDB title metadata available:', {
+    requestedId: `${parsed.provider}:${parsed.id}`, candidates, hasTmdbApiKey: Boolean(tmdbKey),
   });
   return { title: null, year: null, source: 'None' };
 }
@@ -1455,6 +1303,7 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
     parsed.episode !== null
   ) {
     const epMeta = await resolveEpisodeMetadata(
+      cfg,
       candidates,
       parsed.season,
       parsed.episode

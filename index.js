@@ -909,7 +909,21 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       requestedDate,
     });
 
-    const result = await siloV2Get(cfg, episodesPath);
+    let result;
+    try {
+      result = await siloV2Get(cfg, episodesPath);
+    } catch (err) {
+      // A year-based season may not exist for an ordinary numbered-season show.
+      // Treat a failed alternate-season probe as no match, without hiding errors
+      // from the original requested-season lookup.
+      if (seasonNumber === seasonNumbersToCheck[0]) throw err;
+      console.warn('[SiloBridge] Alternate year-based season lookup unavailable:', {
+        seasonNumber,
+        status: err.response?.status || null,
+        error: err.response?.data || err.message,
+      });
+      continue;
+    }
     activeSession = result.session || activeSession;
     const data = result.data || {};
     const candidates = Array.isArray(data) ? data : (data.items || []);

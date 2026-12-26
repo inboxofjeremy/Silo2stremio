@@ -904,8 +904,16 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
   const seasonNumbersToCheck = [Number(targetSeason)];
   const airDateYear = requestedDate ? Number(requestedDate.slice(0, 4)) : null;
   if (Number.isInteger(airDateYear) && airDateYear > 1900 &&
-      airDateYear !== Number(targetSeason)) {
+      !seasonNumbersToCheck.includes(airDateYear)) {
     seasonNumbersToCheck.push(airDateYear);
+  }
+
+  // Specials are sometimes stored in Silo Season 0 even when the metadata
+  // provider numbers them in a regular season. Probe Season 0 only after the
+  // requested season and air-date year, and still require exact episode IDs
+  // or an exact title + air-date match. This remains a bounded lookup.
+  if (Number(targetSeason) !== 0 && requestedTitle && requestedDate) {
+    seasonNumbersToCheck.push(0);
   }
 
   let seasonEpisodes = [];

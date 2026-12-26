@@ -93,6 +93,16 @@ function normalizeTitle(str) {
     .trim();
 }
 
+function normalizeEpisodeTitle(str) {
+  // Episode titles often differ only in list punctuation:
+  // TMDB: "A, B, C, D" / server: "A, B, C and D".
+  // Ignore the standalone conjunction for episode comparisons only.
+  return normalizeTitle(str)
+    .replace(/\band\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 async function authenticateSiloV2(cfg) {
   const baseUrl = String(cfg.serverUrl || '').replace(/\/+$/, '');
   const loginRes = await axios.post(`${baseUrl}${SILO_V2_ROUTES.loginPath}`, {
@@ -876,7 +886,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     targetEpisode
   );
 
-  const requestedTitle = normalizeTitle(meta?.epTitle);
+  const requestedTitle = normalizeEpisodeTitle(meta?.epTitle);
   const requestedDate = normalizeEpisodeDate(meta?.epReleased);
 
   // Start with the literal TMDB/Stremio season. Only if it has no valid match,
@@ -933,7 +943,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     let seasonMatches = requestedIds
       ? candidates.filter((ep) => {
           if (!episodeMatchesExternalIds(ep, requestedIds)) return false;
-          const siloTitle = normalizeTitle(getSiloEpisodeTitle(ep));
+          const siloTitle = normalizeEpisodeTitle(getSiloEpisodeTitle(ep));
           const siloDate = getSiloEpisodeDate(ep);
           const titleConsistent = !requestedTitle || !siloTitle || siloTitle === requestedTitle;
           const dateConsistent = !requestedDate || !siloDate || siloDate === requestedDate;
@@ -959,7 +969,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     } else if (requestedTitle && requestedDate) {
       // Safe fallback requires BOTH exact normalized title and exact air date.
       const fallbackMatches = candidates.filter((ep) =>
-        normalizeTitle(getSiloEpisodeTitle(ep)) === requestedTitle &&
+        normalizeEpisodeTitle(getSiloEpisodeTitle(ep)) === requestedTitle &&
         getSiloEpisodeDate(ep) === requestedDate
       );
       if (fallbackMatches.length === 1) {

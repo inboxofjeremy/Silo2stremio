@@ -314,7 +314,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   let playable = [];
   if (type === 'movie') {
     playable = shows;
-  } else if (parsed.season !== null && parsed.episode !== null) {
+  } else if (Number.isSafeInteger(parsed.season) && Number.isSafeInteger(parsed.episode)) {
     for (const show of shows) {
       const episodeData = await jellyfinGet(cfg, `/Shows/${encodeURIComponent(show.Id)}/Episodes`, {
         userId: cfg.userId,
@@ -439,12 +439,20 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
 
 function parseStremioId(rawId) {
   const parts = String(rawId).split(':');
+  const parseIndex = (value) => {
+    if (value === undefined || value === null || String(value).trim() === '') return null;
+    const normalized = String(value).trim().toLowerCase();
+    if (normalized === 'null' || normalized === 'undefined') return null;
+    const number = Number(normalized);
+    return Number.isSafeInteger(number) && number >= 0 ? number : null;
+  };
+
   if (parts[0].startsWith('tt')) {
     return {
       provider: 'imdb',
       id: parts[0],
-      season: parts[1] !== undefined ? Number(parts[1]) : null,
-      episode: parts[2] !== undefined ? Number(parts[2]) : null,
+      season: parseIndex(parts[1]),
+      episode: parseIndex(parts[2]),
     };
   }
   const provider = ['tmdb', 'tvdb'].includes(parts[0].toLowerCase()) ? parts[0].toLowerCase() : null;
@@ -452,8 +460,8 @@ function parseStremioId(rawId) {
     return {
       provider,
       id: parts[1],
-      season: parts[2] !== undefined ? Number(parts[2]) : null,
-      episode: parts[3] !== undefined ? Number(parts[3]) : null,
+      season: parseIndex(parts[2]),
+      episode: parseIndex(parts[3]),
     };
   }
   return null;
@@ -1360,8 +1368,8 @@ async function computeStreams(cfg, type, id, addonBaseUrl) {
     }
   } else if (
     type === 'series' &&
-    parsed.season !== null &&
-    parsed.episode !== null
+    Number.isSafeInteger(parsed.season) &&
+    Number.isSafeInteger(parsed.episode)
   ) {
     const epMeta = await resolveEpisodeMetadata(
       cfg,

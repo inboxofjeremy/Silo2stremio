@@ -528,10 +528,12 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
         meta.name,
         addonBaseUrl,
         type === 'series'
-          ? (Number.isInteger(Number(item.ParentIndexNumber)) ? Number(item.ParentIndexNumber) : parsed.season)
+          ? (item.ParentIndexNumber != null && Number.isInteger(Number(item.ParentIndexNumber))
+              ? Number(item.ParentIndexNumber) : parsed.season)
           : null,
         type === 'series'
-          ? (Number.isInteger(Number(item.IndexNumber)) ? Number(item.IndexNumber) : parsed.episode)
+          ? (item.IndexNumber != null && Number.isInteger(Number(item.IndexNumber))
+              ? Number(item.IndexNumber) : parsed.episode)
           : null
       ));
     }

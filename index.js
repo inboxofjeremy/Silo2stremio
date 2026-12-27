@@ -1191,34 +1191,29 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
 
   let matchedEntries = [];
 
-  // 1. External episode IDs are authoritative, but reject a provider-ID
-  // collision when the library supplies a contradictory episode title.
+  // 1. External episode IDs are authoritative. Do not veto an exact
+  // provider-ID match because episode titles differ between metadata sources
+  // (specials and renamed episodes commonly have different labels).
   if (requestedIds) {
     const idMatches = records.filter(({ ep }) => episodeMatchesExternalIds(ep, requestedIds));
-    const consistent = idMatches.filter(({ ep }) => {
-      const libraryTitle = normalizeEpisodeTitle(getSiloEpisodeTitle(ep));
-      return !requestedTitle || !libraryTitle || libraryTitle === requestedTitle;
-    });
-    if (consistent.length === 1) {
-      matchedEntries = consistent;
-      console.log('[SiloBridge DEBUG] Episode match method: validated external episode ID', {
-        siloSeason: consistent[0].siloSeason,
-        title: getSiloEpisodeTitle(consistent[0].ep),
+    if (idMatches.length === 1) {
+      matchedEntries = idMatches;
+      console.log('[SiloBridge DEBUG] Episode match method: exact external episode ID', {
+        siloSeason: idMatches[0].siloSeason,
+        title: getSiloEpisodeTitle(idMatches[0].ep),
       });
-    } else if (consistent.length > 1) {
+    } else if (idMatches.length > 1) {
       const dateMatches = requestedDate
-        ? consistent.filter(({ ep }) => getSiloEpisodeDate(ep) === requestedDate)
+        ? idMatches.filter(({ ep }) => getSiloEpisodeDate(ep) === requestedDate)
         : [];
-      if (dateMatches.length === 1) matchedEntries = dateMatches;
-      else console.warn('[SiloBridge DEBUG] External episode ID match was ambiguous; refusing to choose:', {
-        count: consistent.length, requestedTitle: meta?.epTitle || null,
-        requestedDate, candidates: consistent.map(describe),
-      });
-    } else if (idMatches.length) {
-      console.warn('[SiloBridge DEBUG] Rejecting episode external-ID collision with conflicting title:', {
-        requestedTitle: meta?.epTitle || null,
-        candidates: idMatches.map(describe),
-      });
+      if (dateMatches.length === 1) {
+        matchedEntries = dateMatches;
+      } else {
+        console.warn('[SiloBridge DEBUG] External episode ID match was ambiguous; refusing to choose:', {
+          count: idMatches.length, requestedTitle: meta?.epTitle || null,
+          requestedDate, candidates: idMatches.map(describe),
+        });
+      }
     }
   }
 

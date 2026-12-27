@@ -951,218 +951,202 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     targetSeason,
     targetEpisode
   );
-
   const requestedTitle = normalizeEpisodeTitle(meta?.epTitle);
   const requestedDate = normalizeEpisodeDate(meta?.epReleased);
 
-  // Start with the literal TMDB/Stremio season. Only if it has no valid match,
-  // try the air-date year as Silo's alternate season numbering convention.
-  // This makes at most one additional, targeted season request; it never scans
-  // every season or episode in the series library.
-  const seasonNumbersToCheck = [Number(targetSeason)];
-  const airDateYear = requestedDate ? Number(requestedDate.slice(0, 4)) : null;
-  if (Number.isInteger(airDateYear) && airDateYear > 1900 &&
-      !seasonNumbersToCheck.includes(airDateYear)) {
-    seasonNumbersToCheck.push(airDateYear);
+  // Episode numbering is not consistent between providers and libraries.
+  // Discover seasons for THIS matched series only, then inspect those season
+  // episode lists. This is not a library-wide search and never searches other
+  // series. The cap protects the bridge from malformed/unbounded season data.
+  const seasonNumbers = [];
+  const addSeason = (value) => {
+    const n = Number(value);
+    if (Number.isInteger(n) && n >= 0 && n <= 100 && !seasonNumbers.includes(n)) {
+      seasonNumbers.push(n);
+    }
+  };
+  addSeason(targetSeason);
+  addSeason(0);
+  if (requestedDate) addSeason(Number(requestedDate.slice(0, 4)));
+
+  try {
+    const seasonsPath = SILO_V2_ROUTES.seriesSeasonsPath
+      .replace('{seriesId}', encodeURIComponent(seriesContentId));
+    const seasonsResult = await siloV2Get(cfg, seasonsPath);
+    activeSession = seasonsResult.session || activeSession;
+    const seasonData = seasonsResult.data || {};
+    const seasonItems = Array.isArray(seasonData)
+      ? seasonData
+      : (seasonData.items || seasonData.seasons || seasonData.data || []);
+    for (const season of seasonItems) {
+      addSeason(
+        season?.season_number ?? season?.seasonNumber ??
+        season?.number ?? season?.season ?? season?.index
+      );
+    }
+  } catch (err) {
+    console.warn('[SiloBridge] Could not enumerate seasons for matched series; using targeted known seasons:', {
+      seriesContentId,
+      status: err.response?.status || null,
+      error: err.response?.data || err.message,
+    });
   }
 
-  // Specials are sometimes stored in Silo Season 0 even when the metadata
-  // provider numbers them in a regular season. Probe Season 0 only after the
-  // requested season and air-date year, and still require exact episode IDs
-  // or an exact title + air-date match. This remains a bounded lookup.
-  if (Number(targetSeason) !== 0 && requestedTitle && requestedDate) {
-    seasonNumbersToCheck.push(0);
-  }
-
-  let seasonEpisodes = [];
-  let matched = [];
-  let matchedSeason = null;
-
-  for (const seasonNumber of seasonNumbersToCheck) {
+  // Silo season lists are scoped to one already-ID-matched series. Keep a
+  // hard cap even if the server returns unexpected season metadata.
+  const seasonsToCheck = seasonNumbers.slice(0, 30);
+  const records = [];
+  for (const seasonNumber of seasonsToCheck) {
     const episodesPath = SILO_V2_ROUTES.seriesEpisodesPath
       .replace('{seriesId}', encodeURIComponent(seriesContentId))
       .replace('{seasonNumber}', encodeURIComponent(String(seasonNumber)));
-
-    console.log('[SiloBridge DIAGNOSTIC] Fetching targeted Silo season episodes:', {
-      seriesContentId,
-      requestedSeason: targetSeason,
-      checkingSeason: seasonNumber,
-      targetEpisode,
-      episodesPath,
-      requestedIds,
-      requestedDate,
-    });
-
-    let result;
     try {
-      result = await siloV2Get(cfg, episodesPath);
+      const result = await siloV2Get(cfg, episodesPath);
+      activeSession = result.session || activeSession;
+      const data = result.data || {};
+      const candidates = Array.isArray(data) ? data : (data.items || data.episodes || []);
+      console.log('[SiloBridge DIAGNOSTIC] Fetched targeted season for matched series:', {
+        seriesContentId, requestedSeason: targetSeason, checkingSeason: seasonNumber,
+        episodeCount: candidates.length,
+      });
+      for (const ep of candidates) records.push({ ep, siloSeason: seasonNumber });
     } catch (err) {
-      // A year-based season may not exist for an ordinary numbered-season show.
-      // Treat a failed alternate-season probe as no match, without hiding errors
-      // from the original requested-season lookup.
-      if (seasonNumber === seasonNumbersToCheck[0]) throw err;
-      console.warn('[SiloBridge] Alternate year-based season lookup unavailable:', {
-        seasonNumber,
+      // The requested season is not privileged: a missing season is normal
+      // when metadata and the library use different numbering conventions.
+      console.warn('[SiloBridge] Season episode lookup unavailable:', {
+        seriesContentId, seasonNumber,
         status: err.response?.status || null,
         error: err.response?.data || err.message,
       });
-      continue;
     }
-    activeSession = result.session || activeSession;
-    const data = result.data || {};
-    const candidates = Array.isArray(data) ? data : (data.items || []);
-
-    // External IDs are the primary match. Reject an ID collision when the
-    // episode title contradicts the request. If the title matches exactly,
-    // tolerate an air-date discrepancy: providers commonly differ by one day
-    // because of release-date/time-zone metadata.
-    let seasonMatches = requestedIds
-      ? candidates.filter((ep) => {
-          if (!episodeMatchesExternalIds(ep, requestedIds)) return false;
-          const siloTitle = normalizeEpisodeTitle(getSiloEpisodeTitle(ep));
-          const siloDate = getSiloEpisodeDate(ep);
-          const titleConsistent = !requestedTitle || !siloTitle || siloTitle === requestedTitle;
-          const dateConsistent = !requestedDate || !siloDate || siloDate === requestedDate;
-          const exactTitleConfirmsIdMatch = Boolean(
-            requestedTitle && siloTitle && siloTitle === requestedTitle
-          );
-          if (!titleConsistent || (!dateConsistent && !exactTitleConfirmsIdMatch)) {
-            console.warn('[SiloBridge DEBUG] Rejecting conflicting episode external-ID match:', {
-              requestedTitle: meta?.epTitle || null,
-              requestedDate,
-              libraryTitle: getSiloEpisodeTitle(ep),
-              libraryDate: siloDate,
-              content_id: ep.content_id || ep.id || null,
-              checkingSeason: seasonNumber,
-            });
-            return false;
-          }
-          return true;
-        })
-      : [];
-
-    if (seasonMatches.length) {
-      console.log('[SiloBridge DEBUG] Episode match method: external ID validated against metadata', {
-        checkingSeason: seasonNumber,
-      });
-    } else if (requestedTitle && requestedDate) {
-      // Safe fallback requires BOTH exact normalized title and exact air date.
-      const fallbackMatches = candidates.filter((ep) =>
-        normalizeEpisodeTitle(getSiloEpisodeTitle(ep)) === requestedTitle &&
-        getSiloEpisodeDate(ep) === requestedDate
-      );
-      if (fallbackMatches.length === 1) {
-        seasonMatches = fallbackMatches;
-        console.log('[SiloBridge DEBUG] Episode match method: exact normalized title + air date', {
-          checkingSeason: seasonNumber,
-        });
-      } else if (fallbackMatches.length > 1) {
-        console.warn('[SiloBridge DEBUG] Title/date fallback was ambiguous; refusing to choose:', {
-          count: fallbackMatches.length,
-          requestedTitle: meta?.epTitle || null,
-          requestedDate,
-          checkingSeason: seasonNumber,
-        });
-      }
-    }
-
-    // If metadata-provider episode numbering or air dates drift from Silo's
-    // catalog, preserve the user's explicit SxE selection. This is a narrowly
-    // scoped fallback: only the exact requested season endpoint, only the
-    // exact episode number, and only when that number identifies one record.
-    // It runs after external-ID and exact title+air-date matching.
-    if (!seasonMatches.length && seasonNumber === Number(targetSeason)) {
-      const ordinalMatches = candidates.filter((ep) =>
-        getSiloEpisodeNumber(ep) === Number(targetEpisode)
-      );
-      if (ordinalMatches.length === 1) {
-        seasonMatches = ordinalMatches;
-        console.log('[SiloBridge DEBUG] Episode match method: unique exact season/episode number', {
-          checkingSeason: seasonNumber,
-          requestedEpisode: targetEpisode,
-          matchedTitle: getSiloEpisodeTitle(ordinalMatches[0]),
-          content_id: ordinalMatches[0].content_id || ordinalMatches[0].id || null,
-        });
-      } else if (ordinalMatches.length > 1) {
-        console.warn('[SiloBridge DEBUG] Exact season/episode number was ambiguous; refusing to choose:', {
-          checkingSeason: seasonNumber,
-          requestedEpisode: targetEpisode,
-          count: ordinalMatches.length,
-        });
-      }
-    }
-
-    console.log('[EPISODE-CHECK] ' + (cfg.addonName || 'Silo') +
-      ' | requested S' + targetSeason + 'E' + targetEpisode +
-      ' | checked Silo season ' + seasonNumber +
-      ' | metadata: ' + JSON.stringify({ title: meta?.epTitle || null, date: requestedDate }) +
-      ' | season records: ' + candidates.length + ' | candidates: ' +
-      JSON.stringify(candidates.map((ep) => ({
-        title: getSiloEpisodeTitle(ep),
-        content_id: ep.content_id || ep.id || null,
-        season: ep.season_number ?? ep.season ?? null,
-        episode: getSiloEpisodeNumber(ep),
-        tmdb: ep.tmdb_id ?? ep.tmdb ?? null,
-        tvdb: ep.tvdb_id ?? ep.tvdb ?? null,
-        imdb: ep.imdb_id ?? ep.imdb ?? null,
-        date: getSiloEpisodeDate(ep),
-      }))));
-
-    seasonEpisodes = candidates;
-    if (seasonMatches.length) {
-      matched = seasonMatches;
-      matchedSeason = seasonNumber;
-      break;
-    }
-
-    console.log('[SiloBridge DEBUG] No valid episode match in this Silo season:', {
-      checkingSeason: seasonNumber,
-      requestedTitle: meta?.epTitle || null,
-      requestedDate,
-      requestedIds,
-      seasonEpisodeCount: candidates.length,
-    });
   }
 
-  if (matchedSeason !== null && matchedSeason !== Number(targetSeason)) {
-    console.log('[SiloBridge] Resolved year-based Silo season:', {
-      requestedSeason: targetSeason,
-      matchedSiloSeason: matchedSeason,
-      requestedEpisode: targetEpisode,
-      airDate: requestedDate,
-      matchedEpisode: getSiloEpisodeTitle(matched[0]),
-      content_id: matched[0].content_id || matched[0].id || null,
+  const describe = (entry) => ({
+    title: getSiloEpisodeTitle(entry.ep),
+    content_id: entry.ep.content_id || entry.ep.id || null,
+    season: entry.siloSeason,
+    episode: getSiloEpisodeNumber(entry.ep),
+    tmdb: entry.ep.tmdb_id ?? entry.ep.tmdb ?? null,
+    tvdb: entry.ep.tvdb_id ?? entry.ep.tvdb ?? null,
+    imdb: entry.ep.imdb_id ?? entry.ep.imdb ?? null,
+    date: getSiloEpisodeDate(entry.ep),
+  });
+  console.log('[EPISODE-CHECK] ' + (cfg.addonName || 'Silo') +
+    ' | requested S' + targetSeason + 'E' + targetEpisode +
+    ' | seasons checked: ' + seasonsToCheck.join(',') +
+    ' | metadata: ' + JSON.stringify({ title: meta?.epTitle || null, date: requestedDate }) +
+    ' | records: ' + records.length + ' | candidates: ' +
+    JSON.stringify(records.map(describe)));
+
+  let matchedEntries = [];
+
+  // 1. External episode IDs are authoritative, but reject a provider-ID
+  // collision when the library supplies a contradictory episode title.
+  if (requestedIds) {
+    const idMatches = records.filter(({ ep }) => episodeMatchesExternalIds(ep, requestedIds));
+    const consistent = idMatches.filter(({ ep }) => {
+      const libraryTitle = normalizeEpisodeTitle(getSiloEpisodeTitle(ep));
+      return !requestedTitle || !libraryTitle || libraryTitle === requestedTitle;
     });
+    if (consistent.length === 1) {
+      matchedEntries = consistent;
+      console.log('[SiloBridge DEBUG] Episode match method: validated external episode ID', {
+        siloSeason: consistent[0].siloSeason,
+        title: getSiloEpisodeTitle(consistent[0].ep),
+      });
+    } else if (consistent.length > 1) {
+      const dateMatches = requestedDate
+        ? consistent.filter(({ ep }) => getSiloEpisodeDate(ep) === requestedDate)
+        : [];
+      if (dateMatches.length === 1) matchedEntries = dateMatches;
+      else console.warn('[SiloBridge DEBUG] External episode ID match was ambiguous; refusing to choose:', {
+        count: consistent.length, requestedTitle: meta?.epTitle || null,
+        requestedDate, candidates: consistent.map(describe),
+      });
+    } else if (idMatches.length) {
+      console.warn('[SiloBridge DEBUG] Rejecting episode external-ID collision with conflicting title:', {
+        requestedTitle: meta?.epTitle || null,
+        candidates: idMatches.map(describe),
+      });
+    }
+  }
+
+  // 2. Exact normalized episode title is a valid cross-numbering match even
+  // when providers disagree on the air date. If repeated titles exist, use an
+  // exact date to disambiguate; otherwise refuse the ambiguous result.
+  if (!matchedEntries.length && requestedTitle) {
+    const titleMatches = records.filter(({ ep }) =>
+      normalizeEpisodeTitle(getSiloEpisodeTitle(ep)) === requestedTitle
+    );
+    if (titleMatches.length === 1) {
+      matchedEntries = titleMatches;
+      console.log('[SiloBridge DEBUG] Episode match method: exact normalized title', {
+        siloSeason: titleMatches[0].siloSeason,
+        requestedDate, libraryDate: getSiloEpisodeDate(titleMatches[0].ep),
+      });
+    } else if (titleMatches.length > 1) {
+      const dateMatches = requestedDate
+        ? titleMatches.filter(({ ep }) => getSiloEpisodeDate(ep) === requestedDate)
+        : [];
+      if (dateMatches.length === 1) {
+        matchedEntries = dateMatches;
+        console.log('[SiloBridge DEBUG] Repeated episode title disambiguated by exact air date:', {
+          siloSeason: dateMatches[0].siloSeason,
+        });
+      } else {
+        console.warn('[SiloBridge DEBUG] Exact episode title was ambiguous; refusing to choose:', {
+          requestedTitle: meta?.epTitle || null,
+          requestedDate, candidates: titleMatches.map(describe),
+        });
+      }
+    }
+  }
+
+  // 3. Keep a conservative ordinal fallback only when metadata and external
+  // IDs are unavailable altogether. Never let a season/episode number
+  // override a known title or ID from a different numbering system.
+  if (!matchedEntries.length && !requestedTitle && !requestedDate && !requestedIds) {
+    const ordinalMatches = records.filter(({ ep, siloSeason }) =>
+      siloSeason === Number(targetSeason) &&
+      getSiloEpisodeNumber(ep) === Number(targetEpisode)
+    );
+    if (ordinalMatches.length === 1) matchedEntries = ordinalMatches;
+    else if (ordinalMatches.length > 1) {
+      console.warn('[SiloBridge DEBUG] Metadata-free ordinal episode match was ambiguous:', {
+        requestedSeason: targetSeason, requestedEpisode: targetEpisode,
+        candidates: ordinalMatches.map(describe),
+      });
+    }
   }
 
   const hydrated = [];
-  for (const ep of matched) {
+  for (const entry of matchedEntries) {
+    const ep = entry.ep;
     try {
       const contentId = ep.content_id || ep.id;
       if (!contentId) continue;
-      const watchPath = `/api/v2/watch/${encodeURIComponent(contentId)}`;
+      const watchPath = '/api/v2/watch/' + encodeURIComponent(contentId);
       const watchResult = await siloV2Get(cfg, watchPath);
       activeSession = watchResult.session || activeSession;
       const watchData = watchResult.data || {};
       hydrated.push({ ...ep, ...watchData });
-
-      console.log(
-        '[SiloBridge DEBUG] Episode watch data:',
-        getSiloEpisodeTitle(ep),
-        'versions:',
-        Array.isArray(watchData.versions) ? watchData.versions.length : 0
-      );
+      console.log('[SiloBridge DEBUG] Episode watch data:', getSiloEpisodeTitle(ep),
+        'Silo season:', entry.siloSeason,
+        'versions:', Array.isArray(watchData.versions) ? watchData.versions.length : 0);
     } catch (err) {
-      console.error(
-        '[SiloBridge] Episode watch lookup failed:',
-        getSiloEpisodeTitle(ep),
-        err.response?.status || '',
-        err.response?.data || err.message
-      );
+      console.error('[SiloBridge] Episode watch lookup failed:',
+        getSiloEpisodeTitle(ep), err.response?.status || '',
+        err.response?.data || err.message);
     }
   }
 
-  console.log(`[EPISODES] ${cfg.addonName || 'Silo'} | requested S${targetSeason}E${targetEpisode} | checked Silo season(s): ${seasonNumbersToCheck.join(',')} | matched: ${matched.length} | playable records: ${hydrated.length} | requested IDs: ${requestedIds ? JSON.stringify(requestedIds) : 'none'}`);
+  console.log('[EPISODES] ' + (cfg.addonName || 'Silo') +
+    ' | requested S' + targetSeason + 'E' + targetEpisode +
+    ' | checked Silo season(s): ' + seasonsToCheck.join(',') +
+    ' | matched: ' + matchedEntries.length +
+    ' | playable records: ' + hydrated.length +
+    ' | match: ' + (matchedEntries.length ? 'metadata-validated' : 'none') +
+    ' | requested IDs: ' + (requestedIds ? JSON.stringify(requestedIds) : 'none'));
   return { episodes: hydrated, session: activeSession };
 }
 

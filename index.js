@@ -1061,6 +1061,32 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       }
     }
 
+    // If metadata-provider episode numbering or air dates drift from Silo's
+    // catalog, preserve the user's explicit SxE selection. This is a narrowly
+    // scoped fallback: only the exact requested season endpoint, only the
+    // exact episode number, and only when that number identifies one record.
+    // It runs after external-ID and exact title+air-date matching.
+    if (!seasonMatches.length && seasonNumber === Number(targetSeason)) {
+      const ordinalMatches = candidates.filter((ep) =>
+        getSiloEpisodeNumber(ep) === Number(targetEpisode)
+      );
+      if (ordinalMatches.length === 1) {
+        seasonMatches = ordinalMatches;
+        console.log('[SiloBridge DEBUG] Episode match method: unique exact season/episode number', {
+          checkingSeason: seasonNumber,
+          requestedEpisode: targetEpisode,
+          matchedTitle: getSiloEpisodeTitle(ordinalMatches[0]),
+          content_id: ordinalMatches[0].content_id || ordinalMatches[0].id || null,
+        });
+      } else if (ordinalMatches.length > 1) {
+        console.warn('[SiloBridge DEBUG] Exact season/episode number was ambiguous; refusing to choose:', {
+          checkingSeason: seasonNumber,
+          requestedEpisode: targetEpisode,
+          count: ordinalMatches.length,
+        });
+      }
+    }
+
     console.log('[EPISODE-CHECK] ' + (cfg.addonName || 'Silo') +
       ' | requested S' + targetSeason + 'E' + targetEpisode +
       ' | checked Silo season ' + seasonNumber +

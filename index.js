@@ -1084,7 +1084,7 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
         season?.number ?? season?.season ?? season?.index;
       if (seasonNumber === undefined || seasonNumber === null) {
         const label = String(season?.name || season?.title || '');
-        const numberMatch = label.match(/(?:season|series)\\s*(\\d+)/i);
+        const numberMatch = label.match(/(?:season|series)\s*(\d+)/i);
         if (numberMatch) seasonNumber = numberMatch[1];
         else if (/^(?:specials?|season 0)$/i.test(label.trim())) seasonNumber = 0;
       }

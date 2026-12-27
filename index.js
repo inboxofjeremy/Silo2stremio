@@ -315,15 +315,115 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
   if (type === 'movie') {
     playable = shows;
   } else if (Number.isSafeInteger(parsed.season) && Number.isSafeInteger(parsed.episode)) {
+    const requestedEpisodeIds = await resolveRequestedEpisodeExternalIds(
+      cfg, candidates, parsed.season, parsed.episode
+    );
+    const requestedEpisodeMeta = await resolveEpisodeMetadata(
+      cfg, candidates, parsed.season, parsed.episode
+    );
+    const requestedEpisodeTitle = normalizeEpisodeTitle(requestedEpisodeMeta?.epTitle);
+    const requestedEpisodeDate = normalizeEpisodeDate(requestedEpisodeMeta?.epReleased);
+
     for (const show of shows) {
-      const episodeData = await jellyfinGet(cfg, `/Shows/${encodeURIComponent(show.Id)}/Episodes`, {
-        userId: cfg.userId,
-        season: parsed.season,
-        fields: 'ProviderIds,MediaSources,MediaStreams',
+      // Query episodes for this exact ID-matched series, not the Jellyfin
+      // library. Omitting Season lets us reconcile TMDB specials/regular
+      // seasons against Jellyfin's alternate season numbering.
+      const episodes = [];
+      const pageSize = 500;
+      const maxEpisodes = 5000;
+      for (let startIndex = 0; startIndex < maxEpisodes; startIndex += pageSize) {
+        const episodeData = await jellyfinGet(
+          cfg,
+          '/Shows/' + encodeURIComponent(show.Id) + '/Episodes',
+          {
+            userId: cfg.userId,
+            fields: 'ProviderIds,MediaSources,MediaStreams',
+            startIndex,
+            limit: pageSize,
+          }
+        );
+        const page = Array.isArray(episodeData?.Items) ? episodeData.Items : [];
+        episodes.push(...page);
+        const total = Number(episodeData?.TotalRecordCount || 0);
+        if (!page.length || page.length < pageSize ||
+            (total > 0 && episodes.length >= total)) break;
+      }
+
+      const idCandidates = requestedEpisodeIds
+        ? [
+            requestedEpisodeIds.imdb ? { provider: 'imdb', id: requestedEpisodeIds.imdb } : null,
+            requestedEpisodeIds.tmdb ? { provider: 'tmdb', id: requestedEpisodeIds.tmdb } : null,
+            requestedEpisodeIds.tvdb ? { provider: 'tvdb', id: requestedEpisodeIds.tvdb } : null,
+          ].filter(Boolean)
+        : [];
+      let episodeMatches = [];
+
+      if (idCandidates.length) {
+        const idMatches = episodes.filter((ep) => jellyfinProviderMatch(ep, idCandidates));
+        const consistent = idMatches.filter((ep) => {
+          const libraryTitle = normalizeEpisodeTitle(ep.Name);
+          return !requestedEpisodeTitle || !libraryTitle || libraryTitle === requestedEpisodeTitle;
+        });
+        if (consistent.length === 1) {
+          episodeMatches = consistent;
+        } else if (consistent.length > 1) {
+          const dateMatches = requestedEpisodeDate
+            ? consistent.filter((ep) => normalizeEpisodeDate(ep.PremiereDate) === requestedEpisodeDate)
+            : [];
+          if (dateMatches.length === 1) episodeMatches = dateMatches;
+        }
+        if (idMatches.length && !consistent.length) {
+          console.warn('[Jellyfin] Rejecting episode provider-ID collision with conflicting title:', {
+            requestedTitle: requestedEpisodeMeta?.epTitle || null,
+            candidates: idMatches.map((ep) => ({
+              title: ep.Name, season: ep.ParentIndexNumber, episode: ep.IndexNumber,
+            })),
+          });
+        }
+      }
+
+      // Exact episode title is a safe cross-season fallback. Dates may differ
+      // by a day between providers; use exact date only to disambiguate repeated
+      // titles, never as a title-free match.
+      if (!episodeMatches.length && requestedEpisodeTitle) {
+        const titleMatches = episodes.filter((ep) =>
+          normalizeEpisodeTitle(ep.Name) === requestedEpisodeTitle
+        );
+        if (titleMatches.length === 1) {
+          episodeMatches = titleMatches;
+        } else if (titleMatches.length > 1 && requestedEpisodeDate) {
+          const dateMatches = titleMatches.filter((ep) =>
+            normalizeEpisodeDate(ep.PremiereDate) === requestedEpisodeDate
+          );
+          if (dateMatches.length === 1) episodeMatches = dateMatches;
+        }
+      }
+
+      // Only use ordinal matching when TMDB supplied no episode identity at all.
+      if (!episodeMatches.length && !requestedEpisodeIds &&
+          !requestedEpisodeTitle && !requestedEpisodeDate) {
+        const ordinalMatches = episodes.filter((ep) =>
+          Number(ep.ParentIndexNumber) === Number(parsed.season) &&
+          Number(ep.IndexNumber) === Number(parsed.episode)
+        );
+        if (ordinalMatches.length === 1) episodeMatches = ordinalMatches;
+      }
+
+      console.log('[Jellyfin] Episode reconciliation:', {
+        show: show.Name || show.Id,
+        requested: 'S' + parsed.season + 'E' + parsed.episode,
+        requestedTitle: requestedEpisodeMeta?.epTitle || null,
+        requestedDate: requestedEpisodeDate,
+        episodeCount: episodes.length,
+        matched: episodeMatches.map((ep) => ({
+          title: ep.Name,
+          season: ep.ParentIndexNumber,
+          episode: ep.IndexNumber,
+          premiereDate: ep.PremiereDate || null,
+          providerIds: ep.ProviderIds || {},
+        })),
       });
-      const episodes = Array.isArray(episodeData?.Items) ? episodeData.Items : [];
-      const matched = episodes.filter((ep) => Number(ep.ParentIndexNumber) === Number(parsed.season) && Number(ep.IndexNumber) === Number(parsed.episode));
-      playable.push(...matched);
+      playable.push(...episodeMatches);
     }
   }
   const streams = [];

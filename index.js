@@ -1012,8 +1012,10 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     const data = result.data || {};
     const candidates = Array.isArray(data) ? data : (data.items || []);
 
-    // External IDs take priority, but reject an ID collision when the available
-    // episode title or air date contradicts the requested metadata.
+    // External IDs are the primary match. Reject an ID collision when the
+    // episode title contradicts the request. If the title matches exactly,
+    // tolerate an air-date discrepancy: providers commonly differ by one day
+    // because of release-date/time-zone metadata.
     let seasonMatches = requestedIds
       ? candidates.filter((ep) => {
           if (!episodeMatchesExternalIds(ep, requestedIds)) return false;
@@ -1021,7 +1023,10 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
           const siloDate = getSiloEpisodeDate(ep);
           const titleConsistent = !requestedTitle || !siloTitle || siloTitle === requestedTitle;
           const dateConsistent = !requestedDate || !siloDate || siloDate === requestedDate;
-          if (!titleConsistent || !dateConsistent) {
+          const exactTitleConfirmsIdMatch = Boolean(
+            requestedTitle && siloTitle && siloTitle === requestedTitle
+          );
+          if (!titleConsistent || (!dateConsistent && !exactTitleConfirmsIdMatch)) {
             console.warn('[SiloBridge DEBUG] Rejecting conflicting episode external-ID match:', {
               requestedTitle: meta?.epTitle || null,
               requestedDate,

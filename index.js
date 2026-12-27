@@ -1112,16 +1112,27 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     activeSession = seasonsResult.session || activeSession;
     const seasonItems = unwrapCollection(seasonsResult.data,
       ['items', 'seasons', 'results', 'rows', 'records']);
+    const parseSeasonNumber = (value) => {
+      if (value === undefined || value === null || value === '') return null;
+      if (Number.isInteger(Number(value))) return Number(value);
+      const text = String(value).trim();
+      if (/^(?:specials?|season\s*0)$/i.test(text)) return 0;
+      const match = text.match(/^(?:(?:season|series)\s*)?(\d+)$/i) ||
+        text.match(/(?:season|series)\s*(\d+)/i);
+      return match ? Number(match[1]) : null;
+    };
     for (const season of seasonItems) {
-      let seasonNumber = season?.season_number ?? season?.seasonNumber ??
-        season?.number ?? season?.season ?? season?.index ??
-        season?.season_index ?? season?.seasonIndex;
-      if (seasonNumber === undefined || seasonNumber === null) {
-        const label = String(season?.name || season?.title || season?.label || '');
-        const numberMatch = label.match(/(?:season|series)\s*(\d+)/i);
-        if (numberMatch) seasonNumber = numberMatch[1];
-        else if (/^(?:specials?|season\s*0)$/i.test(label.trim())) seasonNumber = 0;
-      }
+      // Silo's season object can encode its number as a numeric field OR a
+      // label in the "season" property itself (for example "Season 0").
+      // Parse each candidate independently so a non-numeric earlier field
+      // cannot hide a valid later field.
+      const seasonValues = [
+        season?.season_number, season?.seasonNumber, season?.number,
+        season?.season, season?.index, season?.season_index,
+        season?.seasonIndex, season?.name, season?.title, season?.label,
+      ];
+      const seasonNumber = seasonValues.map(parseSeasonNumber)
+        .find((value) => value !== null);
       addSeason(seasonNumber);
     }
   } catch (err) {

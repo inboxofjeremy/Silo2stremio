@@ -527,8 +527,12 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
         mediaSource,
         meta.name,
         addonBaseUrl,
-        type === 'series' ? parsed.season : null,
-        type === 'series' ? parsed.episode : null
+        type === 'series'
+          ? (Number.isInteger(Number(item.ParentIndexNumber)) ? Number(item.ParentIndexNumber) : parsed.season)
+          : null,
+        type === 'series'
+          ? (Number.isInteger(Number(item.IndexNumber)) ? Number(item.IndexNumber) : parsed.episode)
+          : null
       ));
     }
   }
@@ -998,10 +1002,22 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
 }
 function episodeMatchesExternalIds(ep, ids) {
   if (!ep || !ids) return false;
+  // Silo catalog responses can expose provider IDs either at the top level
+  // or inside metadata/provider-id containers. Read both representations.
+  const metadata = ep.metadata || {};
+  const providerIds = ep.provider_ids || ep.providerIds || ep.external_ids ||
+    ep.externalIds || metadata.provider_ids || metadata.providerIds ||
+    metadata.external_ids || metadata.externalIds || {};
+  const imdb = ep.imdb_id ?? ep.imdb ?? metadata.imdb_id ?? metadata.imdb ??
+    providerIds.imdb_id ?? providerIds.imdb ?? providerIds.Imdb;
+  const tmdb = ep.tmdb_id ?? ep.tmdb ?? metadata.tmdb_id ?? metadata.tmdb ??
+    providerIds.tmdb_id ?? providerIds.tmdb ?? providerIds.Tmdb;
+  const tvdb = ep.tvdb_id ?? ep.tvdb ?? metadata.tvdb_id ?? metadata.tvdb ??
+    providerIds.tvdb_id ?? providerIds.tvdb ?? providerIds.Tvdb;
   return Boolean(
-    (ids.imdb && ep.imdb_id && String(ep.imdb_id).replace(/^tt/i, '') === ids.imdb.replace(/^tt/i, '')) ||
-    (ids.tmdb && ep.tmdb_id && String(ep.tmdb_id) === ids.tmdb) ||
-    (ids.tvdb && ep.tvdb_id && String(ep.tvdb_id) === ids.tvdb)
+    (ids.imdb && imdb && String(imdb).replace(/^tt/i, '') === String(ids.imdb).replace(/^tt/i, '')) ||
+    (ids.tmdb && tmdb && String(tmdb) === String(ids.tmdb)) ||
+    (ids.tvdb && tvdb && String(tvdb) === String(ids.tvdb))
   );
 }
 
@@ -1251,7 +1267,10 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       const watchResult = await siloV2Get(cfg, watchPath);
       activeSession = watchResult.session || activeSession;
       const watchData = watchResult.data || {};
-      hydrated.push({ ...ep, ...watchData });
+      // Preserve the server's season location separately from provider
+      // numbering. This is the season to display and the season endpoint used
+      // to locate the playable content, even when TMDB numbers it differently.
+      hydrated.push({ ...ep, ...watchData, _bridgeSeason: entry.siloSeason });
       console.log('[SiloBridge DEBUG] Episode watch data:', getSiloEpisodeTitle(ep),
         'Silo season:', entry.siloSeason,
         'versions:', Array.isArray(watchData.versions) ? watchData.versions.length : 0);
@@ -1377,8 +1396,15 @@ async function buildStreamCardsV2(item, cfg, addonBaseUrl, seriesTitle = '', ser
     // the provider ID itself must not be mistaken for the season number.
     const parsedSeriesId = parseStremioId(seriesId);
     if (parsedSeriesId && parsedSeriesId.season !== null && parsedSeriesId.episode !== null) {
-      season = parsedSeriesId.season;
-      episode = parsedSeriesId.episode;
+      // Prefer the matched server record's numbering. The incoming Stremio ID
+      // may carry TMDB/TVDB numbering that differs from the server.
+      const sourceSeason = Number(item?._bridgeSeason ??
+        item?.season_number ?? item?.seasonNumber ?? item?.season);
+      const sourceEpisode = getSiloEpisodeNumber(item);
+      season = Number.isInteger(sourceSeason) && sourceSeason >= 0
+        ? sourceSeason : parsedSeriesId.season;
+      episode = Number.isInteger(sourceEpisode) && sourceEpisode > 0
+        ? sourceEpisode : parsedSeriesId.episode;
     }
   }
 

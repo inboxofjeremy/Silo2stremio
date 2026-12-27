@@ -576,6 +576,40 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
     }
   }
 
+  // A TVDB request also needs its TMDB series/movie ID so episode metadata
+  // can be resolved from the same provider used by the strict title/date matcher.
+  if (parsed.provider === 'tvdb' && tmdbKey) {
+    try {
+      const res = await axios.get(
+        `https://api.themoviedb.org/3/find/${encodeURIComponent(parsed.id)}`,
+        {
+          params: { api_key: tmdbKey, external_source: 'tvdb_id' },
+          timeout: 6000,
+        }
+      );
+      const results = itemType === 'movie'
+        ? (res.data?.movie_results || [])
+        : (res.data?.tv_results || []);
+      if (results.length === 1 && results[0]?.id) {
+        found.set(`tmdb:${results[0].id}`, {
+          provider: 'tmdb',
+          id: String(results[0].id),
+        });
+      } else if (results.length > 1) {
+        console.warn('[SiloBridge DIAGNOSTIC] TVDB to TMDB lookup was ambiguous:', {
+          tvdb: parsed.id,
+          matches: results.map((item) => item.id),
+        });
+      }
+    } catch (err) {
+      console.warn('[SiloBridge DIAGNOSTIC] TVDB to TMDB lookup failed:', {
+        tvdb: parsed.id,
+        status: err.response?.status,
+        error: err.response?.data || err.message,
+      });
+    }
+  }
+
   const list = Array.from(found.values());
   idMapCache.set(cacheKey, list);
   return list;

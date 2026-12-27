@@ -1074,19 +1074,34 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
       .replace('{seriesId}', encodeURIComponent(seriesContentId));
     const seasonsResult = await siloV2Get(cfg, seasonsPath);
     activeSession = seasonsResult.session || activeSession;
-    const seasonData = seasonsResult.data || {};
-    const seasonItems = Array.isArray(seasonData)
-      ? seasonData
-      : [seasonData.items, seasonData.seasons, seasonData.data, seasonData.results]
-          .find(Array.isArray) || [];
+    // Silo versions may wrap the season array in different response
+    // envelopes. Unwrap known collection fields without assuming a particular
+    // season numbering scheme or a particular season name.
+    const unwrapCollection = (payload, keys, depth = 0) => {
+      if (Array.isArray(payload)) return payload;
+      if (!payload || typeof payload !== 'object' || depth > 3) return [];
+      for (const key of keys) {
+        if (Array.isArray(payload[key])) return payload[key];
+      }
+      for (const key of ['data', 'result', 'response']) {
+        if (payload[key] && typeof payload[key] === 'object') {
+          const nested = unwrapCollection(payload[key], keys, depth + 1);
+          if (nested.length) return nested;
+        }
+      }
+      return [];
+    };
+    const seasonItems = unwrapCollection(seasonsResult.data,
+      ['items', 'seasons', 'results', 'rows', 'records']);
     for (const season of seasonItems) {
       let seasonNumber = season?.season_number ?? season?.seasonNumber ??
-        season?.number ?? season?.season ?? season?.index;
+        season?.number ?? season?.season ?? season?.index ??
+        season?.season_index ?? season?.seasonIndex;
       if (seasonNumber === undefined || seasonNumber === null) {
-        const label = String(season?.name || season?.title || '');
-        const numberMatch = label.match(/(?:season|series)\s*(\d+)/i);
+        const label = String(season?.name || season?.title || season?.label || '');
+        const numberMatch = label.match(/(?:season|series)\\s*(\\d+)/i);
         if (numberMatch) seasonNumber = numberMatch[1];
-        else if (/^(?:specials?|season 0)$/i.test(label.trim())) seasonNumber = 0;
+        else if (/^(?:specials?|season\\s*0)$/i.test(label.trim())) seasonNumber = 0;
       }
       addSeason(seasonNumber);
     }
@@ -1109,8 +1124,8 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     try {
       const result = await siloV2Get(cfg, episodesPath);
       activeSession = result.session || activeSession;
-      const data = result.data || {};
-      const candidates = Array.isArray(data) ? data : (data.items || data.episodes || []);
+      const candidates = unwrapCollection(result.data,
+        ['items', 'episodes', 'results', 'rows', 'records']);
       console.log('[SiloBridge DIAGNOSTIC] Fetched targeted season for matched series:', {
         seriesContentId, requestedSeason: targetSeason, checkingSeason: seasonNumber,
         episodeCount: candidates.length,

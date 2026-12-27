@@ -556,10 +556,38 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
         ? (res.data?.movie_results || [])
         : (res.data?.tv_results || []);
       if (results.length === 1 && results[0]?.id) {
-        found.set(`tmdb:${results[0].id}`, {
+        const tmdbId = String(results[0].id);
+        found.set(`tmdb:${tmdbId}`, {
           provider: 'tmdb',
-          id: String(results[0].id),
+          id: tmdbId,
         });
+
+        // IMDb-to-TMDB resolution must also recover TVDB. Silo libraries often
+        // index series by TVDB even when Stremio sends an IMDb ID.
+        try {
+          const externalRes = await axios.get(
+            `https://api.themoviedb.org/3/tv/${encodeURIComponent(tmdbId)}/external_ids`,
+            { params: { api_key: tmdbKey }, timeout: 6000 }
+          );
+          const external = externalRes.data || {};
+          if (external.tvdb_id) {
+            found.set(`tvdb:${external.tvdb_id}`, {
+              provider: 'tvdb',
+              id: String(external.tvdb_id),
+            });
+          }
+          if (external.imdb_id && String(external.imdb_id).startsWith('tt')) {
+            found.set(`imdb:${external.imdb_id}`, {
+              provider: 'imdb',
+              id: String(external.imdb_id),
+            });
+          }
+        } catch (err) {
+          console.warn('[SiloBridge DIAGNOSTIC] TMDB external-ID lookup failed after IMDb resolution:', {
+            tmdb: tmdbId, status: err.response?.status,
+            error: err.response?.data || err.message,
+          });
+        }
       } else if (results.length > 1) {
         console.warn('[SiloBridge DIAGNOSTIC] IMDb to TMDB lookup was ambiguous:', {
           imdb: parsed.id,
@@ -649,14 +677,19 @@ async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType, catalog
   }
   if (catalogMeta?.title) return { title: catalogMeta.title, year: catalogMeta.year || null, source: 'Kids TV catalog' };
 
-  // TVMaze is retained only for show-title lookup when the request has no TMDB ID.
-  // Episode titles and air dates are always resolved from TMDB.
-  if (itemType === 'series' && !tmdbCand?.id) {
+  // TVMaze is a title-only fallback if TMDB cannot supply the show name.
+  // Prefer the TVDB ID; otherwise resolve directly from the incoming IMDb ID.
+  // Episode matching still uses TMDB metadata and exact provider IDs/title+date.
+  if (itemType === 'series') {
     const tvdbCand = candidates.find((c) => c.provider === 'tvdb');
-    if (tvdbCand?.id) {
+    const imdbCand = candidates.find((c) => c.provider === 'imdb');
+    const lookupParams = tvdbCand?.id
+      ? { thetvdb: tvdbCand.id }
+      : imdbCand?.id ? { imdb: imdbCand.id } : null;
+    if (lookupParams) {
       try {
         const response = await axios.get('https://api.tvmaze.com/lookup/shows', {
-          params: { thetvdb: tvdbCand.id }, timeout: 7000,
+          params: lookupParams, timeout: 7000,
         });
         if (response.data?.name) return {
           title: response.data.name,
@@ -664,8 +697,9 @@ async function resolveSiloSearchTitle(cfg, parsed, candidates, itemType, catalog
           source: 'TVMaze title fallback',
         };
       } catch (err) {
-        console.warn('[SiloBridge DIAGNOSTIC] TVDB title fallback failed:', {
-          status: err.response?.status, error: err.response?.data || err.message,
+        console.warn('[SiloBridge DIAGNOSTIC] TVMaze show-title fallback failed:', {
+          lookup: lookupParams, status: err.response?.status,
+          error: err.response?.data || err.message,
         });
       }
     }

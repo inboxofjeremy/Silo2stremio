@@ -1077,12 +1077,18 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     const seasonData = seasonsResult.data || {};
     const seasonItems = Array.isArray(seasonData)
       ? seasonData
-      : (seasonData.items || seasonData.seasons || seasonData.data || []);
+      : [seasonData.items, seasonData.seasons, seasonData.data, seasonData.results]
+          .find(Array.isArray) || [];
     for (const season of seasonItems) {
-      addSeason(
-        season?.season_number ?? season?.seasonNumber ??
-        season?.number ?? season?.season ?? season?.index
-      );
+      let seasonNumber = season?.season_number ?? season?.seasonNumber ??
+        season?.number ?? season?.season ?? season?.index;
+      if (seasonNumber === undefined || seasonNumber === null) {
+        const label = String(season?.name || season?.title || '');
+        const numberMatch = label.match(/(?:season|series)\\s*(\\d+)/i);
+        if (numberMatch) seasonNumber = numberMatch[1];
+        else if (/^(?:specials?|season 0)$/i.test(label.trim())) seasonNumber = 0;
+      }
+      addSeason(seasonNumber);
     }
   } catch (err) {
     console.warn('[SiloBridge] Could not enumerate seasons for matched series; using targeted known seasons:', {

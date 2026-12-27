@@ -561,6 +561,29 @@ async function resolveEquivalentIds(parsed, itemType = 'series', cfg = {}) {
           provider: 'tmdb',
           id: tmdbId,
         });
+
+        // Silo catalogs frequently index series by TVDB ID. Recover the
+        // equivalent TVDB ID from this exact TMDB result so IMDb requests
+        // can match those library records without title-only matching.
+        try {
+          const externalRes = await axios.get(
+            `https://api.themoviedb.org/3/tv/${encodeURIComponent(tmdbId)}/external_ids`,
+            { params: { api_key: tmdbKey }, timeout: 6000 }
+          );
+          const tvdbId = externalRes.data?.tvdb_id;
+          if (tvdbId) {
+            found.set(`tvdb:${tvdbId}`, {
+              provider: 'tvdb',
+              id: String(tvdbId),
+            });
+          }
+        } catch (externalErr) {
+          console.warn('[SiloBridge DIAGNOSTIC] TMDB-to-TVDB ID lookup failed:', {
+            tmdb: tmdbId,
+            status: externalErr.response?.status,
+            error: externalErr.response?.data || externalErr.message,
+          });
+        }
       } else if (results.length > 1) {
         console.warn('[SiloBridge DIAGNOSTIC] IMDb to TMDB lookup was ambiguous:', {
           imdb: parsed.id,

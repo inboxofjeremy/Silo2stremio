@@ -988,10 +988,15 @@ async function resolveRequestedEpisodeExternalIds(cfg, candidates, targetSeason,
       tmdb: episode.id ? String(episode.id) : null,
       imdb: external.imdb_id ? String(external.imdb_id) : null,
       tvdb: external.tvdb_id ? String(external.tvdb_id) : null,
+      // The same successful episode response is the most reliable source
+      // for the requested episode's title/date. Carry these into matching so
+      // a separate metadata request cannot silently leave ID-only matching.
+      episodeTitle: episode.name || null,
+      episodeDate: normalizeEpisodeDate(episode.air_date),
     };
-    const usable = Object.values(ids).some(Boolean);
+    const usable = Boolean(ids.tmdb || ids.imdb || ids.tvdb);
 
-    console.log('[SiloBridge DEBUG] Requested episode external IDs:', ids);
+    console.log('[SiloBridge DEBUG] Requested episode external IDs and metadata:', ids);
     return usable ? ids : null;
   } catch (err) {
     console.error(
@@ -1069,8 +1074,8 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
     targetSeason,
     targetEpisode
   );
-  const requestedTitle = normalizeEpisodeTitle(meta?.epTitle);
-  const requestedDate = normalizeEpisodeDate(meta?.epReleased);
+  const requestedTitle = normalizeEpisodeTitle(meta?.epTitle || requestedIds?.episodeTitle);
+  const requestedDate = normalizeEpisodeDate(meta?.epReleased || requestedIds?.episodeDate);
 
   // Episode numbering is not consistent between providers and libraries.
   // Discover seasons for THIS matched series only, then inspect those season

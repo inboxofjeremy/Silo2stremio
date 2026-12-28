@@ -1084,7 +1084,10 @@ async function getEpisodesV2(cfg, seriesContentId, targetSeason, targetEpisode, 
   const seasonNumbers = [];
   const addSeason = (value) => {
     const n = Number(value);
-    if (Number.isInteger(n) && n >= 0 && n <= 100 && !seasonNumbers.includes(n)) {
+    // Some libraries use the release year itself as a season number
+    // (for example, season "2026"). Do not discard those valid seasons
+    // with the conventional 0-100 season-number limit.
+    if (Number.isSafeInteger(n) && n >= 0 && n <= 9999 && !seasonNumbers.includes(n)) {
       seasonNumbers.push(n);
     }
   };

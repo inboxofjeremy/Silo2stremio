@@ -541,9 +541,14 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       const normalizePath = (value) => String(value || '').trim().replaceAll(String.fromCharCode(92), '/').toLowerCase();
       const itemPath = normalizePath(item?.Path);
       const sourcePath = normalizePath(source?.Path);
-      // If both paths are supplied, they must agree. Missing paths alone are
-      // not grounds to reject a source returned by this item's PlaybackInfo.
+      // Require positive ownership evidence for the selected source. An
+      // explicit ItemId is strongest; otherwise both paths must be present
+      // and identical. If both paths exist but conflict, always reject.
       if (itemPath && sourcePath && itemPath !== sourcePath) return false;
+      const sourceBelongsToItem =
+        (sourceItemId != null && String(sourceItemId) === String(item.Id)) ||
+        Boolean(itemPath && sourcePath && itemPath === sourcePath);
+      if (!sourceBelongsToItem) return false;
 
       const hasSourceId = typeof source?.Id === 'string' && source.Id.trim().length > 0;
       const sourceName = String(source?.Name || '').trim().toLowerCase();

@@ -532,23 +532,29 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     // even produce a MediaSourceId. Require an actual file path AND a video
     // stream in PlaybackInfo before exposing a Stremio stream card.
     const validMediaSources = mediaSources.filter((source) => {
-      // Jellyfin versions that include ItemId on a source must agree with the
-      // exact Episode item requested. Reject a source explicitly tied elsewhere.
+      // A source must be demonstrably attached to this exact library item.
+      // Jellyfin's PlaybackInfo normally returns the same file path as the
+      // Episode item. If it cannot prove that relationship, do not publish it.
       const sourceItemId = source?.ItemId ?? source?.itemId ?? null;
       if (sourceItemId != null && String(sourceItemId) !== String(item.Id)) return false;
+
+      const itemPath = String(item?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
+      const sourcePath = String(source?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
+      const hasExactItemPath = Boolean(itemPath && sourcePath && itemPath === sourcePath);
       const hasSourceId = typeof source?.Id === 'string' && source.Id.trim().length > 0;
       const sourceName = String(source?.Name || '').trim().toLowerCase();
-      const sourcePath = String(source?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
       const isNoStreamsPlaceholder =
         sourceName === 'no streams found' ||
         sourcePath === '/videos/no-streams' ||
         sourcePath.endsWith('/videos/no-streams');
-      const hasFilePath = typeof source?.Path === 'string' && source.Path.trim().length > 0;
       const hasVideoStream = Array.isArray(source?.MediaStreams) &&
         source.MediaStreams.some((mediaStream) =>
           String(mediaStream?.Type || '').toLowerCase() === 'video'
         );
-      return hasSourceId && hasFilePath && hasVideoStream && !isNoStreamsPlaceholder;
+      const isRealLibraryFile = item?.IsVirtualItem !== true &&
+        String(item?.LocationType || '').toLowerCase() !== 'virtual';
+      return hasSourceId && hasExactItemPath && hasVideoStream &&
+        isRealLibraryFile && !isNoStreamsPlaceholder;
     });
 
     if (!validMediaSources.length) {

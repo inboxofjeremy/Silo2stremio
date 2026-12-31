@@ -263,10 +263,11 @@ async function buildJellyfinStream(cfg, item, mediaSource, title, addonBaseUrl, 
   });
 
   const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
-  // An episode's Jellyfin item ID uniquely identifies the requested file.
-  // Avoid passing MediaSourceId for episodes because a stale or ambiguous
-  // source ID can select a different item, such as a same-title movie.
-  if (mediaSource?.Id && !isEpisode) {
+  // PlaybackInfo was requested for this exact item, so its returned
+  // MediaSourceId is authoritative for this playback URL. Include it for
+  // episodes as well as movies so Jellyfin cannot silently choose a
+  // different/default source when multiple sources are available.
+  if (mediaSource?.Id) {
     params.set('MediaSourceId', mediaSource.Id);
   }
 

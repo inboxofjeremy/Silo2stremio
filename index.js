@@ -262,14 +262,17 @@ async function buildJellyfinStream(cfg, item, mediaSource, title, addonBaseUrl, 
     api_key: cfg.accessToken,
   });
 
-  if (mediaSource?.Id) {
+  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
+  // An episode's Jellyfin item ID uniquely identifies the requested file.
+  // Avoid passing MediaSourceId for episodes because a stale or ambiguous
+  // source ID can select a different item, such as a same-title movie.
+  if (mediaSource?.Id && !isEpisode) {
     params.set('MediaSourceId', mediaSource.Id);
   }
 
   const streamUrl = `${cfg.serverUrl}/Videos/${encodeURIComponent(item.Id)}/stream?${params.toString()}`;
   mediaTargets.set(mediaKey, { url: streamUrl, headers: {}, serverUrl: cfg.serverUrl });
   const resolution = jellyfinResolution(mediaSource);
-  const isEpisode = Number.isInteger(season) && Number.isInteger(episode);
   return {
     name: '\u200B',
     title: isEpisode

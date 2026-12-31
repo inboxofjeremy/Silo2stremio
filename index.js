@@ -538,7 +538,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       const sourceItemId = source?.ItemId ?? source?.itemId ?? null;
       if (sourceItemId != null && String(sourceItemId) !== String(item.Id)) return false;
 
-      const normalizePath = (value) => String(value || '').trim().replace(/\\\\/g, '/').toLowerCase();
+      const normalizePath = (value) => String(value || '').trim().replaceAll(String.fromCharCode(92), '/').toLowerCase();
       const itemPath = normalizePath(item?.Path);
       const sourcePath = normalizePath(source?.Path);
       // If both paths are supplied, they must agree. Missing paths alone are

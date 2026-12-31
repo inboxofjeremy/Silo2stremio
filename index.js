@@ -528,33 +528,35 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       })),
     });
 
-    // Metadata-only library entries can still be returned by /Items and may
-    // even produce a MediaSourceId. Require an actual file path AND a video
-    // stream in PlaybackInfo before exposing a Stremio stream card.
+    // PlaybackInfo was requested for this exact Jellyfin item ID, so its
+    // returned MediaSources are associated with that item. Do not require
+    // Path equality: Jellyfin may omit or normalize Path differently between
+    // the item and PlaybackInfo response for otherwise playable episodes.
+    // Still reject explicit item-ID conflicts, virtual entries, and sources
+    // without a real video stream.
     const validMediaSources = mediaSources.filter((source) => {
-      // A source must be demonstrably attached to this exact library item.
-      // Jellyfin's PlaybackInfo normally returns the same file path as the
-      // Episode item. If it cannot prove that relationship, do not publish it.
       const sourceItemId = source?.ItemId ?? source?.itemId ?? null;
       if (sourceItemId != null && String(sourceItemId) !== String(item.Id)) return false;
 
-      const itemPath = String(item?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
-      const sourcePath = String(source?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
-      const hasExactItemPath = Boolean(itemPath && sourcePath && itemPath === sourcePath);
+      const normalizePath = (value) => String(value || '').trim().replace(/\\\\/g, '/').toLowerCase();
+      const itemPath = normalizePath(item?.Path);
+      const sourcePath = normalizePath(source?.Path);
+      // If both paths are supplied, they must agree. Missing paths alone are
+      // not grounds to reject a source returned by this item's PlaybackInfo.
+      if (itemPath && sourcePath && itemPath !== sourcePath) return false;
+
       const hasSourceId = typeof source?.Id === 'string' && source.Id.trim().length > 0;
       const sourceName = String(source?.Name || '').trim().toLowerCase();
       const isNoStreamsPlaceholder =
-        sourceName === 'no streams found' ||
-        sourcePath === '/videos/no-streams' ||
-        sourcePath.endsWith('/videos/no-streams');
+        sourceName.includes('no streams found') ||
+        sourceName.includes('no playable streams');
       const hasVideoStream = Array.isArray(source?.MediaStreams) &&
         source.MediaStreams.some((mediaStream) =>
           String(mediaStream?.Type || '').toLowerCase() === 'video'
         );
       const isRealLibraryFile = item?.IsVirtualItem !== true &&
         String(item?.LocationType || '').toLowerCase() !== 'virtual';
-      return hasSourceId && hasExactItemPath && hasVideoStream &&
-        isRealLibraryFile && !isNoStreamsPlaceholder;
+      return hasSourceId && hasVideoStream && isRealLibraryFile && !isNoStreamsPlaceholder;
     });
 
     if (!validMediaSources.length) {

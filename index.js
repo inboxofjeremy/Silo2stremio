@@ -328,6 +328,14 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       // Query episodes for this exact ID-matched series, not the Jellyfin
       // library. Omitting Season lets us reconcile TMDB specials/regular
       // seasons against Jellyfin's alternate season numbering.
+      // The endpoint is scoped to a series, but never trust that alone:
+      // some Jellyfin libraries can return malformed/cross-linked records.
+      if (String(show.Type || '') !== 'Series' || !show.Id) {
+        console.warn('[Jellyfin] Rejecting invalid series search result:', {
+          id: show.Id || null, type: show.Type || null, name: show.Name || null,
+        });
+        continue;
+      }
       const episodes = [];
       const pageSize = 500;
       const maxEpisodes = 5000;
@@ -349,6 +357,22 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
             (total > 0 && episodes.length >= total)) break;
       }
 
+      // Keep only real Episode items belonging to this exact matched series.
+      // This prevents a wrongly indexed Movie (or an episode from another
+      // series) from ever being advertised with an episode title/number.
+      const verifiedEpisodes = episodes.filter((ep) =>
+        String(ep?.Type || '') === 'Episode' &&
+        String(ep?.SeriesId || '') === String(show.Id) &&
+        Boolean(ep?.Id)
+      );
+      if (verifiedEpisodes.length !== episodes.length) {
+        console.warn('[Jellyfin] Rejected non-episode or cross-series records:', {
+          seriesId: show.Id,
+          returned: episodes.length,
+          verified: verifiedEpisodes.length,
+        });
+      }
+
       const idCandidates = requestedEpisodeIds
         ? [
             requestedEpisodeIds.imdb ? { provider: 'imdb', id: requestedEpisodeIds.imdb } : null,
@@ -359,7 +383,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       let episodeMatches = [];
 
       if (idCandidates.length) {
-        const idMatches = episodes.filter((ep) => jellyfinProviderMatch(ep, idCandidates));
+        const idMatches = verifiedEpisodes.filter((ep) => jellyfinProviderMatch(ep, idCandidates));
         const consistent = idMatches.filter((ep) => {
           const libraryTitle = normalizeEpisodeTitle(ep.Name);
           return !requestedEpisodeTitle || !libraryTitle || libraryTitle === requestedEpisodeTitle;
@@ -386,7 +410,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       // by a day between providers; use exact date only to disambiguate repeated
       // titles, never as a title-free match.
       if (!episodeMatches.length && requestedEpisodeTitle) {
-        const titleMatches = episodes.filter((ep) =>
+        const titleMatches = verifiedEpisodes.filter((ep) =>
           normalizeEpisodeTitle(ep.Name) === requestedEpisodeTitle
         );
         if (titleMatches.length === 1) {
@@ -402,7 +426,7 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
       // Only use ordinal matching when TMDB supplied no episode identity at all.
       if (!episodeMatches.length && !requestedEpisodeIds &&
           !requestedEpisodeTitle && !requestedEpisodeDate) {
-        const ordinalMatches = episodes.filter((ep) =>
+        const ordinalMatches = verifiedEpisodes.filter((ep) =>
           Number(ep.ParentIndexNumber) === Number(parsed.season) &&
           Number(ep.IndexNumber) === Number(parsed.episode)
         );
@@ -423,12 +447,31 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
           providerIds: ep.ProviderIds || {},
         })),
       });
-      playable.push(...episodeMatches);
+      // Final identity check immediately before PlaybackInfo lookup.
+      const safeMatches = episodeMatches.filter((ep) =>
+        String(ep?.Type || '') === 'Episode' &&
+        String(ep?.SeriesId || '') === String(show.Id) &&
+        Boolean(ep?.Id)
+      );
+      playable.push(...safeMatches);
     }
   }
   const streams = [];
 
   for (let item of playable) {
+    // Defense in depth: an episode stream must never be built from a Movie,
+    // a missing parent link, or an episode outside the exact matched series.
+    if (type === 'series' &&
+        (String(item?.Type || '') !== 'Episode' ||
+         !item?.SeriesId ||
+         !shows.some((show) => String(show.Id) === String(item.SeriesId)))) {
+      console.warn('[Jellyfin] Refusing unsafe episode playback item:', {
+        id: item?.Id || null, type: item?.Type || null,
+        seriesId: item?.SeriesId || null, name: item?.Name || null,
+      });
+      continue;
+    }
+
     // Jellyfin's PlaybackInfo endpoint is a POST endpoint. Its response
     // contains the authoritative media-source IDs needed by /Videos/{id}/stream.
     let mediaSources = [];
@@ -489,6 +532,10 @@ async function computeJellyfinStreams(cfg, type, id, addonBaseUrl) {
     // even produce a MediaSourceId. Require an actual file path AND a video
     // stream in PlaybackInfo before exposing a Stremio stream card.
     const validMediaSources = mediaSources.filter((source) => {
+      // Jellyfin versions that include ItemId on a source must agree with the
+      // exact Episode item requested. Reject a source explicitly tied elsewhere.
+      const sourceItemId = source?.ItemId ?? source?.itemId ?? null;
+      if (sourceItemId != null && String(sourceItemId) !== String(item.Id)) return false;
       const hasSourceId = typeof source?.Id === 'string' && source.Id.trim().length > 0;
       const sourceName = String(source?.Name || '').trim().toLowerCase();
       const sourcePath = String(source?.Path || '').trim().replace(/\\\\/g, '/').toLowerCase();
